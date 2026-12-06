@@ -17,6 +17,15 @@ LAB_EXITS = {
     "lab_Elevator_Main": "主电梯", "lab_Parking_Gate": "停车场大门",
     "lab_Under_Storage_Collector": "排污通道",
 }
+LAB_CONDITIONS = {
+    "lab_Hangar_Gate": "二楼 B24 操作闸门，前往机库闸门撤离",
+    "lab_Parking_Gate": "二楼 Y21 操作闸门，前往 Y11 停车场闸门撤离",
+    "lab_Elevator_Cargo": "到地下层 G1 恢复供电，再到二楼呼叫货运电梯",
+    "lab_Elevator_Main": "恢复供电后呼叫主电梯",
+    "lab_Elevator_Med": "恢复供电后呼叫医疗区电梯",
+    "lab_Vent": "需卸下背包",
+    "lab_Under_Storage_Collector": "启动排水装置后撤离",
+}
 LAB_LABELS = {
     "Parking": "停车场", "Main Working Area": "主工作区", "Infirmary Lvl 1": "一楼医疗区",
     "Test Room": "测试室", "Server Room": "服务器室", "Warehouse": "仓库",
@@ -107,10 +116,15 @@ def game_projection(metadata, inset=4):
     return project
 
 
-def lab_floor(height):
+def lab_floor(position):
+    height = position.get("y", 0)
     if height < -0.9:
         return "technical"
-    return "second" if height >= 3 else "first"
+    # The second floor occupies only the central section. The hangar and
+    # parking gates are on raised parts of the first-floor footprint.
+    if height >= 3 and -271 <= position["x"] <= -101 and -422 <= position["z"] <= -270:
+        return "second"
+    return "first"
 
 
 def main():
@@ -192,7 +206,7 @@ def main():
         if 0 <= px <= 100 and 0 <= py <= 100:
             result = [quest,goal,px,py]
             if name == "the-lab":
-                result.append(lab_floor(position.get("y", 0)))
+                result.append(lab_floor(position))
             entries = points.setdefault(name,[])
             if result not in entries:
                 entries.append(result)
@@ -250,10 +264,10 @@ def main():
             x,y = projections[name](position["x"],position["z"])
             if not (0<=x<=100 and 0<=y<=100):
                 continue
-            condition = CUSTOMS_CONDITIONS.get(key) or ("需要合作撤离" if entry["faction"]=="shared" else "开放情况与条件以本局撤离列表为准")
+            condition = CUSTOMS_CONDITIONS.get(key) or LAB_CONDITIONS.get(key) or ("需要合作撤离" if entry["faction"]=="shared" else "开放情况与条件以本局撤离列表为准")
             result = [entry["id"],x,y,title,condition]
             if name == "the-lab":
-                result.append(lab_floor(position.get("y", 0)))
+                result.append(lab_floor(position))
             exits.setdefault(name,[]).append(result)
     data = {"assets":assets,"points":points,"exits":exits}
     (ROOT / "dist" / "map-data.js").write_text("window.TARKOV_MAPS = "+json.dumps(data,ensure_ascii=False,separators=(",",":"))+";\n", encoding="utf-8")
