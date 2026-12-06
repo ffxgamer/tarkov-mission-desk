@@ -29,9 +29,11 @@ const initialMap = new URLSearchParams(location.hash.slice(1)).get('map');
 let selected = Object.hasOwn(maps,initialMap) ? initialMap : 'customs';
 let filter = 'open';
 let mapView = selected === initialMap;
-let mapZoom = 1;
+const camera = { zoom:1, x:0, y:0 };
+let mapResizeObserver;
 let selectedPin = null;
 let showExits = true;
+let labFloor = 'first';
 const merchantNames={Prapor:'俄商',Therapist:'医生',Fence:'黑商',Skier:'滑雪者',Peacekeeper:'美商',Mechanic:'机械师',Ragman:'服装商',Jaeger:'猎人',Lightkeeper:'灯塔守护者',Ref:'裁判'};
 const merchantName=task=>merchantNames[task.trader]||'其他商人';
 const el = id => document.getElementById(id);
@@ -40,7 +42,7 @@ const localMode = ['localhost','127.0.0.1'].includes(location.hostname);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 const textMatch = (value, query) => value.toLocaleLowerCase().includes(query.toLocaleLowerCase());
 const qty = value => Math.min(99999, Math.max(0, Math.trunc(Number(value) || 0)));
-const mapName = map => maps[map] || map;
+const mapName = map => maps[map] || '其他地图';
 const activeMap = task => selected === 'all' || task.maps.includes(selected) || (selected === 'other' && !task.maps.length);
 const stockName = key => items[key] || key;
 const SAVE_ERROR = '浏览器无法保存本地数据，请检查存储权限。';
@@ -93,12 +95,13 @@ function render() {
   el('stock-count').textContent=Object.values(state.stock).filter(Boolean).length+' 项';
   const query=el('search').value.trim();
   const matches= pool.filter(t => (filter==='all' || (filter==='open' ? status(t)==='accepted' : availability(t)===filter)) &&
-    textMatch([t.name,t.en,t.trader,merchantName(t),...t.maps.map(mapName)].join(' '),query));
+    textMatch([t.name,t.en,t.trader,merchantName(t),...t.maps.filter(map=>Object.hasOwn(maps,map)).map(mapName)].join(' '),query));
   matches.sort((a,b) => (state.events[b.id]?.time || '').localeCompare(state.events[a.id]?.time || '') || a.name.localeCompare(b.name,'zh'));
   el('scope').textContent=matches.length+' 项 · 日志提供接取和交付线索，目标进度可在任务中手动修正。';
   visibleTasks=matches;
+  document.body.classList.toggle('map-mode',mapView);
   renderMap(matches);
-  el('tasks').innerHTML=matches.length ? matches.map(card).join('') : '<div class="empty">这里没有符合条件的任务。试试切换筛选，或添加你游戏里正在做的任务。</div>';
+  renderTaskPane();
 }
 let visibleTasks=[];
 function updateStats(pool) {
@@ -109,7 +112,7 @@ function updateStats(pool) {
 function card(task) {
   const outcome=availability(task);
   const comment=state.notes[task.id];
-  return '<article class="card" id="task-'+task.id+'"><div class="card-head"><div><h2 tabindex="-1">'+esc(task.name)+'</h2><div class="sub">'+esc([merchantName(task),...task.maps.map(mapName)].filter(Boolean).join(' · '))+'</div></div><span class="badge '+outcome+'">'+(labels[outcome]||'待核对')+'</span></div>'+
+  return '<article class="card" id="task-'+task.id+'"><div class="card-head"><div><h2 tabindex="-1">'+esc(task.name)+'</h2><div class="sub">'+esc([merchantName(task),...task.maps.filter(map=>Object.hasOwn(maps,map)).map(mapName)].filter(Boolean).join(' · '))+'</div></div><span class="badge '+outcome+'">'+(labels[outcome]||'待核对')+'</span></div>'+
    (task.guide?'<p>'+esc(task.guide)+'</p>':'')+
    '<span class="reqlist" data-supply>'+esc(supplyLabel(task))+'</span>'+
    progress(task)+photos(task)+(comment?'<p class="note">'+esc(comment)+'</p>':'')+
@@ -131,7 +134,7 @@ function progress(task) {
   return '<section class="task-progress" aria-label="任务目标进度"><div class="progress-head"><strong>目标进度</strong><span data-summary>'+esc(progressLabel(task, required))+'</span></div><ul>'+
     ordered.map(goal=>{
       const count=recordedCount(task,goal);
-      const mapList=goal.maps.length>4?'多图':goal.maps.map(mapName).join('、');
+      const mapList=goal.maps.length>4?'多图':goal.maps.filter(map=>Object.hasOwn(maps,map)).map(mapName).join('、');
       return '<li class="'+(here(goal)?'':'other-map')+'"><span>'+esc(goal.text)+
         ((mapList||goal.optional)?'<small>'+esc([mapList,goal.optional?'可选':''].filter(Boolean).join(' · '))+'</small>':'')+
         '</span>'+goalControl(task,goal,count)+'</li>';
@@ -177,7 +180,7 @@ function updateGoal(input) {
 function photos(task) {
   const list=questPhotos[task.id];
   if (!list) return '';
-  const matching=list.filter(([map])=>selected==='all' || map===selected || (selected==='night-factory' && map==='factory'));
+  const matching=list.filter(([map])=>selected==='all' || map===selected);
   if (!matching.length) return '';
   return '<div class="spot-gallery" aria-label="任务地点图片">'+matching.map(([,caption,file,source])=>{
     const url=file.startsWith('https:')?file:'https://minio.tarkov.help/production/img/articles/'+file;
@@ -189,20 +192,37 @@ function photos(task) {
 function syncMapAddress() {
   history.replaceState(null,'',mapView && Object.hasOwn(maps,selected) ? '#map='+encodeURIComponent(selected) : location.pathname+location.search);
 }
+function resetCamera() {
+  Object.assign(camera,{zoom:1,x:0,y:0});
+}
+let selectedTaskIds=[];
+function renderTaskPane() {
+  const picked=mapView && selectedTaskIds.length;
+  const tasksToShow=picked ? visibleTasks.filter(task=>selectedTaskIds.includes(task.id)) : visibleTasks;
+  el('tasks').innerHTML=tasksToShow.length ? tasksToShow.map(card).join('') : '<div class="empty">没有符合条件的任务。</div>';
+}
 function renderMap(matches) {
-  const panel=el('map-panel');
+  const panel=el('map-panel'), detail=el('map-detail');
   panel.hidden=!mapView;
+  detail.hidden=true;
+  selectedTaskIds=[];
   el('map-view').setAttribute('aria-pressed',String(mapView));
+  mapResizeObserver?.disconnect();
   if(!mapView) return;
   const asset=window.TARKOV_MAPS?.assets[selected];
   if(!asset) {
-    panel.innerHTML='<div class="empty">这张图暂缺可叠加点位的底图。下方可以查看该地图的任务、进度和攻略。</div>';
+    panel.innerHTML='<div class="empty">这张图暂无可叠加坐标的底图，仍可在任务区查看进度和攻略。</div>';
     return;
   }
+  const floor=asset.floors?.[labFloor];
+  const artwork=floor || asset;
+  const floorPicker=floor ? '<label class="floor-picker"><span>楼层</span><select id="map-floor" aria-label="实验室楼层">'+
+    Object.entries(asset.floors).map(([key,value])=>'<option value="'+key+'"'+(key===labFloor?' selected':'')+'>'+esc(value.name)+'</option>').join('')+
+    '</select></label>' : '';
   const shown=new Set(matches.map(task=>task.id));
   const groups=[];
-  for(const [taskId,goalId,x,y] of window.TARKOV_MAPS.points[selected]||[]) {
-    if(!shown.has(taskId)) continue;
+  for(const [taskId,goalId,x,y,level] of window.TARKOV_MAPS.points[selected]||[]) {
+    if(!shown.has(taskId) || (floor && level!==labFloor)) continue;
     const goal=byId.get(taskId).goals.find(g=>g.id===goalId);
     if(!goal) continue;
     const group=groups.find(g=>Math.hypot((g.x-x)*asset.ratio,g.y-y)<2.9);
@@ -212,38 +232,88 @@ function renderMap(matches) {
     } else groups.push({key:taskId+'-'+goalId+'-'+x+'-'+y,x,y,points:[point]});
   }
   const placed=new Set(groups.flatMap(group=>group.points.map(point=>point.taskId)));
-  const markers=groups.map((group,index)=>{
+  const markers=groups.map(group=>{
     const done=group.points.every(p=>recordedCount(byId.get(p.taskId),p.goal)>=p.goal.count);
     const title=[...new Set(group.points.map(p=>byId.get(p.taskId).name))].join('、');
-    return '<button type="button" class="map-pin'+(done?' pin-done':'')+'" style="left:'+group.x+'%;top:'+group.y+'%" data-pin="'+group.key+'" aria-pressed="'+(selectedPin===group.key)+'" aria-label="点位 '+(index+1)+' '+esc(title)+'" title="'+esc(title)+'">'+(index+1)+'</button>';
+    return '<button type="button" class="map-pin'+(done?' pin-done':'')+'" style="left:'+group.x+'%;top:'+group.y+'%" data-pin="'+group.key+'" aria-pressed="'+(selectedPin===group.key)+'" title="'+esc(title)+'">'+esc(title)+'</button>';
   }).join('');
   const active=groups.find(group=>group.key===selectedPin);
-  const byTask=new Map();
-  for(const point of active?.points||[]) {
-    if(!byTask.has(point.taskId)) byTask.set(point.taskId,[]);
-    byTask.get(point.taskId).push(point.goal);
-  }
-  const exits=showExits?(window.TARKOV_MAPS.exits?.[selected]||[]):[];
+  const exits=showExits ? (window.TARKOV_MAPS.exits?.[selected]||[]).filter(entry=>!floor || entry[5]===labFloor) : [];
   const exitMarkers=exits.map(([id,x,y,name])=>'<button class="exit-pin" style="left:'+x+'%;top:'+y+'%" data-exit="'+esc(id)+'" aria-label="撤离点：'+esc(name)+'" title="'+esc(name)+'" aria-pressed="'+(selectedPin===id)+'">撤</button>').join('');
   const activeExit=exits.find(([id])=>id===selectedPin);
-  let detail='';
-  if(active) detail='<section class="point-details" tabindex="-1" aria-label="选中的任务点">'+[...byTask].map(([taskId,goals])=>{
-    const task=byId.get(taskId);
-    return '<div><strong>'+esc(task.name)+'</strong>'+goals.map(goal=>'<p>'+esc(goal.text)+' · '+(recordedCount(task,goal)??'未记录')+' / '+goal.count+'</p>').join('')+
-      '<div class="card-actions"><button data-jump="'+task.id+'">查看任务卡</button>'+links(task)+'</div></div>';
-  }).join('')+'</section>';
-  if(activeExit) detail='<section class="point-details" tabindex="-1" aria-label="撤离点详情"><div><strong>'+esc(activeExit[3])+'</strong><p>'+esc(activeExit[4])+'</p></div></section>';
-  const previous=panel.querySelector('.map-scroll');
-  const scroll=[previous?.scrollLeft||0,previous?.scrollTop||0];
-  panel.innerHTML='<section class="map-box" aria-label="'+esc(mapName(selected))+'的任务地图"><header class="map-heading"><div><strong>'+esc(mapName(selected))+'任务地图</strong><p class="sub">'+groups.length+' 个点位 · '+placed.size+' / '+matches.length+' 项有坐标</p></div><div class="map-zoom"><label class="exit-toggle"><input type="checkbox" id="show-exits" '+(showExits?'checked':'')+'> PMC 撤离点</label><button data-zoom="-0.5" aria-label="缩小地图">−</button><span class="map-zoom-value">'+mapZoom+'×</span><button data-zoom="0.5" aria-label="放大地图">＋</button></div></header>'+
-    '<div class="map-scroll" tabindex="0" aria-label="可滚动地图"><div class="mission-map" style="--ratio:'+asset.ratio+';--zoom:'+mapZoom+'"><img class="basemap" alt="'+esc(mapName(selected))+'平面图" src="'+esc(asset.src)+'">'+
-    asset.labels.map(([x,y,label])=>'<span class="landmark" style="left:'+x+'%;top:'+y+'%">'+esc(label)+'</span>').join('')+markers+exitMarkers+'</div></div>'+detail+
-    '<p class="sub map-credit">底图 <a href="https://github.com/the-hideout/tarkov-dev-svg-maps" target="_blank" rel="noopener">'+esc(asset.author)+' 绘制的社区底图</a>（按地面层展示，<a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" target="_blank" rel="noopener">CC BY-NC-SA 4.0</a>）。无精确坐标的任务仍列在下方。</p></section>';
-  const viewport=panel.querySelector('.map-scroll');
-  viewport.scrollLeft=scroll[0];viewport.scrollTop=scroll[1];
+  if(active) {
+    selectedTaskIds=[...new Set(active.points.map(p=>p.taskId))];
+    detail.hidden=false;
+    detail.innerHTML='<div class="pane-heading"><strong>点位对应任务</strong><button data-clear-pin>全部任务</button></div>';
+  } else if(activeExit) {
+    detail.hidden=false;
+    detail.innerHTML='<div class="pane-heading"><strong>'+esc(activeExit[3])+'</strong><button data-clear-pin>关闭</button></div><p class="sub">'+esc(activeExit[4])+'</p>';
+  } else {
+    detail.hidden=false;
+    detail.innerHTML='<div class="pane-heading"><strong>'+esc(mapName(selected))+'任务</strong><small>'+matches.length+' 项</small></div>';
+  }
+  panel.innerHTML='<section class="map-box" aria-label="'+esc(mapName(selected))+'的任务地图"><header class="map-heading"><div><strong>'+esc(mapName(selected))+'任务地图</strong><p class="sub">'+placed.size+' / '+matches.length+' 项有'+(floor?'本层':'')+'坐标 · 滚轮缩放，按住拖动</p></div><div class="map-zoom">'+floorPicker+'<label class="exit-toggle"><input type="checkbox" id="show-exits" '+(showExits?'checked':'')+'> PMC 撤离点</label><button data-zoom="-0.5" aria-label="缩小地图">−</button><button data-reset-map aria-label="适合窗口">适合窗口</button><button data-zoom="0.5" aria-label="放大地图">＋</button></div></header>'+
+    '<div class="map-viewport" tabindex="0" aria-label="缩放移动地图"><div class="mission-map" style="--ratio:'+asset.ratio+'"><img class="basemap" draggable="false" alt="'+esc(mapName(selected))+'平面图" src="'+esc(artwork.src)+'">'+
+    artwork.labels.map(([x,y,label])=>'<span class="landmark" style="left:'+x+'%;top:'+y+'%">'+esc(label)+'</span>').join('')+markers+exitMarkers+'</div></div>'+
+    '<p class="sub map-credit">无精确坐标的任务仍可在任务区查看。底图 <a href="https://github.com/the-hideout/tarkov-dev-svg-maps" target="_blank" rel="noopener">'+esc(asset.author)+' 绘制</a>（<a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" target="_blank" rel="noopener">署名—非商业性使用—相同方式共享 4.0</a>）</p></section>';
+  setupMapCamera(asset.ratio);
+}
+function setupMapCamera(ratio) {
+  const viewport=el('map-panel').querySelector('.map-viewport');
+  const canvas=viewport.querySelector('.mission-map');
+  function paint() {
+    const width=Math.min(viewport.clientWidth, viewport.clientHeight*ratio);
+    const height=width/ratio;
+    const extraX=Math.max(0,(width*camera.zoom-viewport.clientWidth)/2);
+    const extraY=Math.max(0,(height*camera.zoom-viewport.clientHeight)/2);
+    camera.x=Math.max(-extraX,Math.min(extraX,camera.x));
+    camera.y=Math.max(-extraY,Math.min(extraY,camera.y));
+    canvas.style.width=width+'px';
+    canvas.style.height=height+'px';
+    canvas.style.transform='translate(-50%,-50%) translate('+camera.x+'px,'+camera.y+'px) scale('+camera.zoom+')';
+    canvas.style.setProperty('--marker-scale',1/camera.zoom);
+  }
+  function zoom(next,x=0,y=0) {
+    const value=Math.max(1,Math.min(6,next));
+    const scale=value/camera.zoom;
+    camera.x=x-(x-camera.x)*scale;
+    camera.y=y-(y-camera.y)*scale;
+    camera.zoom=value;
+    paint();
+  }
+  viewport.addEventListener('wheel',event=>{
+    event.preventDefault();
+    const rect=viewport.getBoundingClientRect();
+    zoom(camera.zoom*Math.exp(-Math.sign(event.deltaY)*0.16),event.clientX-rect.left-rect.width/2,event.clientY-rect.top-rect.height/2);
+  },{passive:false});
+  let drag=null;
+  viewport.onpointerdown=event=>{
+    if(event.button!==0 || event.target.closest('button')) return;
+    drag={x:event.clientX,y:event.clientY,id:event.pointerId};
+    viewport.setPointerCapture(event.pointerId);
+    viewport.classList.add('dragging');
+  };
+  viewport.onpointermove=event=>{
+    if(!drag || drag.id!==event.pointerId) return;
+    camera.x+=event.clientX-drag.x;camera.y+=event.clientY-drag.y;
+    drag.x=event.clientX;drag.y=event.clientY;paint();
+  };
+  viewport.onlostpointercapture=()=>{drag=null;viewport.classList.remove('dragging');};
+  viewport.onkeydown=event=>{
+    if(event.target!==viewport) return;
+    const shift={ArrowLeft:[48,0],ArrowRight:[-48,0],ArrowUp:[0,48],ArrowDown:[0,-48]}[event.key];
+    if(shift){event.preventDefault();camera.x+=shift[0];camera.y+=shift[1];paint();}
+    else if(['+','=','-'].includes(event.key)){event.preventDefault();zoom(camera.zoom+(event.key==='-'?-.5:.5));}
+  };
+  const box=viewport.closest('.map-box');
+  box.querySelector('[data-reset-map]').onclick=()=>{resetCamera();paint();};
+  for(const button of box.querySelectorAll('[data-zoom]')) button.onclick=()=>zoom(camera.zoom+Number(button.dataset.zoom));
+  mapResizeObserver=new ResizeObserver(paint);
+  mapResizeObserver.observe(viewport);
+  paint();
 }
 function links(task) {
-  const map = selected==='all' || !task.maps.includes(selected) ? task.maps[0] : selected;
+  const map = Object.hasOwn(maps,selected) && task.maps.includes(selected) ? selected : task.maps.find(name=>Object.hasOwn(maps,name));
   const mapLink = map ? '<a href="https://tarkovtaskmap.github.io/zh/tasks/map/'+encodeURIComponent(map)+'/" target="_blank" rel="noopener">地图攻略</a>' : '';
   return '<a href="https://www.eftarkov.com/task/'+task.id+'" target="_blank" rel="noopener">中文攻略</a>'+
     mapLink+(task.wiki?'<a href="'+esc(task.wiki)+'" target="_blank" rel="noopener">参考百科</a>':'');
@@ -254,7 +324,7 @@ function open(title, body) {
 }
 function edit(task) {
   const choices=['unknown','accepted','handed_in','failed'].map(key => '<option value="'+key+'" '+(status(task)===key?'selected':'')+'>'+({unknown:'未追踪',accepted:'进行中',handed_in:'已交付',failed:'失败'}[key])+'</option>').join('');
-  open(task.name,'<div class="detail-actions">'+links(task)+'</div><form id="edit-form"><label class="form-field">任务状态<select name="status">'+choices+'</select></label><div>'+task.goals.map(goal => '<label class="objective"><span>'+esc(goal.text)+(goal.maps.length?'<small class="sub"> · '+esc(goal.maps.map(mapName).join('、'))+'</small>':'')+'</span><span><input type="number" min="0" max="'+goal.count+'" value="'+(recordedCount(task,goal)??'')+'" placeholder="未记录" name="'+goal.id+'"> / '+goal.count+'</span></label>').join('')+'</div><label class="form-field">备注<textarea name="note" maxlength="3000" placeholder="例如：宿舍点已踩，下次只去厂区。">'+esc(state.notes[task.id])+'</textarea></label><div class="dialog-actions"><button type="button" data-close>取消</button><button class="primary">保存</button></div></form>');
+  open(task.name,'<div class="detail-actions">'+links(task)+'</div><form id="edit-form"><label class="form-field">任务状态<select name="status">'+choices+'</select></label><div>'+task.goals.map(goal => '<label class="objective"><span>'+esc(goal.text)+(goal.maps.length?'<small class="sub"> · '+esc(goal.maps.filter(map=>Object.hasOwn(maps,map)).map(mapName).join('、'))+'</small>':'')+'</span><span><input type="number" min="0" max="'+goal.count+'" value="'+(recordedCount(task,goal)??'')+'" placeholder="未记录" name="'+goal.id+'"> / '+goal.count+'</span></label>').join('')+'</div><label class="form-field">备注<textarea name="note" maxlength="3000" placeholder="例如：宿舍点已踩，下次只去厂区。">'+esc(state.notes[task.id])+'</textarea></label><div class="dialog-actions"><button type="button" data-close>取消</button><button class="primary">保存</button></div></form>');
   el('edit-form').onsubmit=event => {
     event.preventDefault();
     const data=new FormData(event.target);
@@ -304,7 +374,7 @@ async function sync() {
   catch{el('sync-info').textContent='暂时无法读取本机日志，可重试或导入进度。';}
   finally{el('sync').disabled=false;}
 }
-el('maps').onclick=event=>{const button=event.target.closest('[data-map]');if(button){selected=button.dataset.map;selectedPin=null;mapZoom=1;syncMapAddress();render();}};
+el('maps').onclick=event=>{const button=event.target.closest('[data-map]');if(button){selected=button.dataset.map;selectedPin=null;resetCamera();syncMapAddress();render();}};
 document.querySelector('.stats').onclick=event=>{const button=event.target.closest('[data-filter]');if(button){filter=button.dataset.filter;el('filter').value=filter;render();}};
 el('filter').onchange=event=>{filter=event.target.value;render();};
 el('search').oninput=render;
@@ -320,31 +390,30 @@ el('tasks').onchange=event=>{if(event.target.matches('input[data-goal]')) update
 el('map-view').onclick=()=>{
   mapView=!mapView;
   if(mapView && (selected==='all'||selected==='other')) selected='customs';
-  selectedPin=null;mapZoom=1;syncMapAddress();render();
+  selectedPin=null;resetCamera();syncMapAddress();render();
 };
 el('map-panel').onclick=event=>{
-  const pin=event.target.closest('[data-pin]');
-  const zoom=event.target.closest('[data-zoom]');
-  const exit=event.target.closest('[data-exit]');
-  const jump=event.target.closest('[data-jump]');
-  if(pin||exit){selectedPin=pin?.dataset.pin||exit.dataset.exit;renderMap(visibleTasks);el('map-panel').querySelector('.point-details')?.focus();}
-  if(zoom){
-    mapZoom=Math.max(1,Math.min(3,mapZoom+Number(zoom.dataset.zoom)));
-    const canvas=el('map-panel').querySelector('.mission-map');
-    canvas.style.setProperty('--zoom',mapZoom);
-    el('map-panel').querySelector('.map-zoom-value').textContent=mapZoom+'×';
-  }
-  if(jump){
-    const card=el('task-'+jump.dataset.jump);
-    card?.scrollIntoView({block:'start',behavior:'smooth'});
-    card?.querySelector('h2')?.focus({preventScroll:true});
-  }
+  const pin=event.target.closest('[data-pin]'), exit=event.target.closest('[data-exit]');
+  if(!pin&&!exit) return;
+  selectedPin=pin?.dataset.pin||exit.dataset.exit;
+  el('map-detail').parentElement.scrollTop=0;
+  renderMap(visibleTasks);renderTaskPane();
+  const target=el('map-panel').querySelector('[aria-pressed="true"][data-pin],[aria-pressed="true"][data-exit]');
+  target?.focus({preventScroll:true});
+};
+el('map-detail').onclick=event=>{
+  if(!event.target.closest('[data-clear-pin]')) return;
+  selectedPin=null;renderMap(visibleTasks);renderTaskPane();
 };
 el('map-panel').onchange=event=>{
+  if(event.target.id==='map-floor') {
+    labFloor=event.target.value;selectedPin=null;renderMap(visibleTasks);renderTaskPane();el('map-floor')?.focus();
+    return;
+  }
   if(event.target.id!=='show-exits') return;
   showExits=event.target.checked;
   if(!showExits && !el('map-panel').querySelector('[data-pin][aria-pressed="true"]')) selectedPin=null;
-  renderMap(visibleTasks);el('show-exits')?.focus();
+  renderMap(visibleTasks);renderTaskPane();el('show-exits')?.focus();
 };
 modal.onclick=event=>{
   if(event.target.closest('[data-close]')) modal.close();
@@ -359,5 +428,10 @@ el('file').onchange=async event=>{
   catch(error){el('sync-info').textContent=error.message||'无法导入进度。';}
   event.target.value='';
 };
+window.addEventListener('hashchange',()=>{
+  const map=new URLSearchParams(location.hash.slice(1)).get('map');
+  if(!Object.hasOwn(maps,map)) return;
+  selected=map;mapView=true;selectedPin=null;resetCamera();render();
+});
 if (!localMode) el('sync').hidden=true;
 render();sync();

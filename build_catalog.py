@@ -76,6 +76,9 @@ DETAILS = {
         ("使用指定 AUG 击杀 Scav", "aug", True)]),
     "Wet_Job_-_Part_1": ("湿活 · 第 1 部分", "在海岸线使用任务认可的武器击杀 10 个 Scav。", [
         ("在海岸线用指定武器击杀 Scav", "wetjob-rifle", True)]),
+    "Shady_Contractor": ("影子雇员", "中心区汽车展厅旁、靠加加林酒店一侧找到经理的车。日志可能在仪表台、驾驶座或后备厢，拿到后撤离交给机械师。", [
+        ("找到经理的汽车", None, False), ("在同一辆车里找到经理的日志", None, False),
+        ("撤离后把日志交给机械师", None, False)]),
     "Eagle_Eye": ("鹰眼", "海岸线东、西两处坠机各取一块 SAS 硬盘并带出。", []),
     "The_Cult": ("邪教（The Cult）", "海岸线西侧沼泽教堂附近找线人的废屋，触发后撤离。", []),
     "Chemical_-_Part_4": ("化学品 · 第 4 部分", "ZB-1012 附近的仓库内标记货车，三条分支只能交一条。", []),
@@ -87,6 +90,10 @@ DETAILS = {
     "Revision_-_Streets_of_Tarkov": ("修订 · 塔科夫街区", "在塔科夫街区标记三辆目标车辆。", []),
     "Corporate_Perks": ("企业福利（Corporate Perks）", "到访任务标出的办公室位置并撤离。", []),
 }
+
+
+HIDDEN_MAPS = {"night-factory", "the-labyrinth", "terminal", "icebreaker", "ground-zero-tutorial",
+               "the-lab-dark", "infected-lab", "infected-factory"}
 
 
 def get_feed(name):
@@ -134,7 +141,7 @@ def main():
             continue
         output.append({"id": quest_id, "name": display, "en": name, "trader": TRADERS.get(task.get("trader"), ""),
                        "maps": sorted(overall_maps), "goals": goals, "wiki": wiki, "guide": guide})
-    data = {"tasks": output, "maps": MAP_NAMES, "items": GEAR}
+    data = {"tasks": output, "maps": {name: label for name,label in MAP_NAMES.items() if name not in HIDDEN_MAPS}, "items": GEAR}
     (ROOT / "dist" / "catalog.js").write_text("window.TARKOV = " + json.dumps(data, ensure_ascii=False, separators=(",", ":")) + ";\n", encoding="utf-8")
     print(f"Built {len(output)} public PvE tasks")
 

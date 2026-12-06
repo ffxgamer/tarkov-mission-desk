@@ -7,6 +7,25 @@ from xml.etree import ElementTree
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+HIDDEN_MAPS = {"night-factory", "the-labyrinth", "terminal", "icebreaker", "ground-zero-tutorial",
+               "the-lab-dark", "infected-lab", "infected-factory"}
+LAB_FLOORS = {"technical": ("Technical_Level", "地下层"), "first": ("First_Level", "一楼"),
+              "second": ("Second_Level", "二楼")}
+LAB_EXITS = {
+    "lab_Hangar_Gate": "机库大门", "lab_Elevator_Med": "医疗区电梯",
+    "lab_Vent": "通风井", "lab_Elevator_Cargo": "货运电梯",
+    "lab_Elevator_Main": "主电梯", "lab_Parking_Gate": "停车场大门",
+    "lab_Under_Storage_Collector": "排污通道",
+}
+LAB_LABELS = {
+    "Parking": "停车场", "Main Working Area": "主工作区", "Infirmary Lvl 1": "一楼医疗区",
+    "Test Room": "测试室", "Server Room": "服务器室", "Warehouse": "仓库",
+    "Lecture Hall": "阶梯教室", "Recreation Area": "休息区", "Gym": "健身房",
+    "Boiler Room": "锅炉房", "Reception": "接待处", "Administrative Office": "行政办公室",
+    "Security Office": "安保办公室", "Conference Room": "会议室", "Cafeteria": "餐厅",
+    "Infirmary Lvl 2": "二楼医疗区", "Sterile Laboratory": "无菌实验室", "Control Room": "控制室",
+}
+MAP_ALIASES = {"ground-zero-21": "ground-zero"}
 CUSTOMS = "56f40101d2720b2a4d8b45d6"
 LANDMARKS = {
     "Dorms": "宿舍", "3-Story Dorms": "三层宿舍", "2-Story Dorms": "两层宿舍",
@@ -67,7 +86,7 @@ def read(path):
     return json.loads(Path(path).read_text(encoding="utf-8-sig"))
 
 
-def game_projection(metadata):
+def game_projection(metadata, inset=4):
     angle = math.radians(metadata.get("coordinateRotation", 180))
     sin, cos = math.sin(angle), math.cos(angle)
 
@@ -81,9 +100,17 @@ def game_projection(metadata):
 
     def project(x, z):
         rx, ry = rotate(x, z)
-        return [round(4 + 92 * (rx-min_x)/(max_x-min_x), 3), round(4 + 92 * (ry-min_y)/(max_y-min_y), 3)]
+        span = 100 - 2 * inset
+        return [round(inset + span * (rx-min_x)/(max_x-min_x), 3),
+                round(inset + span * (ry-min_y)/(max_y-min_y), 3)]
 
     return project
+
+
+def lab_floor(height):
+    if height < -0.9:
+        return "technical"
+    return "second" if height >= 3 else "first"
 
 
 def main():
@@ -96,11 +123,34 @@ def main():
     output = ROOT / "dist" / "maps"
     output.mkdir(exist_ok=True)
     assets, projections, points, exits = {}, {}, {}, {}
-    map_names = {mid: m["normalizedName"].replace("ground-zero-21", "ground-zero") for mid, m in maps.items()}
+    map_names = {mid: MAP_ALIASES.get(m["normalizedName"],m["normalizedName"]) for mid, m in maps.items()}
 
     for layout in layouts:
         name = layout["normalizedName"]
+        if name in HIDDEN_MAPS:
+            continue
         base = layout["maps"][0]
+        if name == "the-lab":
+            source = originals / "Labs.svg"
+            if source.is_file():
+                svg = source.read_text(encoding="utf-8-sig")
+                # SVG calibration published in TarkovTracker/tarkovdata maps.json.
+                project = game_projection({"coordinateRotation": 270, "bounds": [[-91,-477],[-287,-193]]}, inset=0)
+                projections[name] = project
+                floors = {}
+                for floor, (layer, label) in LAB_FLOORS.items():
+                    css = ",".join("#" + group for group, _ in LAB_FLOORS.values() if group != layer)
+                    variant = re.sub(r"(<svg[^>]*>)", lambda m: m[1]+"<style>"+css+"{display:none!important}</style>", svg, count=1)
+                    filename = f"the-lab-{floor}.svg"
+                    (output / filename).write_text(variant, encoding="utf-8")
+                    labels = [[*project(*poi["position"]), LAB_LABELS[poi["text"]]]
+                              for poi in base.get("labels", []) if poi["text"] in LAB_LABELS
+                              and ("second" if poi.get("bottom", 0) >= 3 else "first") == floor]
+                    if floor == "technical":
+                        labels = [[*project(-259,-366), "锅炉房"]]
+                    floors[floor] = {"name": label, "src": "maps/"+filename, "labels": labels}
+                assets[name] = {"ratio": 720/586, "author": "Shebuka", "floors": floors}
+            continue
         url = base.get("svgPath")
         if not url or not base.get("bounds"):
             continue
@@ -134,10 +184,6 @@ def main():
             x,z = label["position"]
             labels.append([*project(x,z),title_zh])
         assets[name] = {"src":"maps/"+name+".svg","ratio":width/height,"author":base.get("author","Shebuka"),"labels":labels}
-    if "factory" in assets:
-        assets["night-factory"] = assets["factory"]
-        projections["night-factory"] = projections["factory"]
-
     def add(quest, goal, mid, position):
         name = map_names.get(mid)
         if name not in projections or not position or "x" not in position or "z" not in position:
@@ -145,21 +191,43 @@ def main():
         px, py = projections[name](position["x"],position["z"])
         if 0 <= px <= 100 and 0 <= py <= 100:
             result = [quest,goal,px,py]
+            if name == "the-lab":
+                result.append(lab_floor(position.get("y", 0)))
             entries = points.setdefault(name,[])
             if result not in entries:
                 entries.append(result)
 
+    corrected_centres = 0
+    alternate_records = 0
     for task in tasks.values():
         for goal in task.get("objectives", []):
-            for zone in goal.get("zones",[]):
+            zones = goal.get("zones",[])
+            # The map uses the standard Center Zone layout. Prefer its record
+            # when the same objective/zone also has a 21+ variant.
+            standard_zones = {(map_names.get(z.get("map")),z["id"]) for z in zones
+                              if maps.get(z.get("map"),{}).get("normalizedName") not in MAP_ALIASES}
+            for zone in zones:
+                mid = zone.get("map")
+                if maps.get(mid,{}).get("normalizedName") in MAP_ALIASES and (map_names.get(mid),zone["id"]) in standard_zones:
+                    alternate_records += 1
+                    continue
                 pos = zone.get("position")
-                if not pos and zone.get("outline"):
-                    outline = zone["outline"]
-                    pos = {axis:sum(v[axis] for v in outline)/len(outline) for axis in ("x","z")}
-                add(task["id"],goal["id"],zone.get("map"),pos)
-            for location in goal.get("possibleLocations", []):
+                outline = zone.get("outline") or []
+                # A supplied centre can be stale even when the trigger polygon is current.
+                if outline and (not pos or any(not min(v[axis] for v in outline)-2 <= pos[axis] <= max(v[axis] for v in outline)+2 for axis in ("x","z"))):
+                    pos = {**(pos or {}), **{axis:sum(v[axis] for v in outline)/len(outline) for axis in ("x","z")}}
+                    corrected_centres += 1
+                add(task["id"],goal["id"],mid,pos)
+            locations = goal.get("possibleLocations", [])
+            standard_item_maps = {map_names.get(loc.get("map")) for loc in locations
+                                  if maps.get(loc.get("map"),{}).get("normalizedName") not in MAP_ALIASES}
+            for location in locations:
+                mid = location.get("map")
+                if maps.get(mid,{}).get("normalizedName") in MAP_ALIASES and map_names.get(mid) in standard_item_maps:
+                    alternate_records += 1
+                    continue
                 for pos in location.get("positions", []):
-                    add(task["id"],goal["id"],location.get("map"),pos)
+                    add(task["id"],goal["id"],mid,pos)
 
     exit_ids = set()
     for mid, map_record in maps.items():
@@ -173,7 +241,7 @@ def main():
                 continue
             exit_ids.add((name,entry["id"]))
             key = entry["name"]
-            title = CUSTOMS_EXITS.get(key) or maps_zh.get(key) or labels_zh.get(key)
+            title = CUSTOMS_EXITS.get(key) or LAB_EXITS.get(key) or maps_zh.get(key) or labels_zh.get(key)
             if title and re.fullmatch(r"(?:ZB-\d+|D-\d+)",title):
                 title = "地堡 "+title
             if not title:
@@ -183,10 +251,16 @@ def main():
             if not (0<=x<=100 and 0<=y<=100):
                 continue
             condition = CUSTOMS_CONDITIONS.get(key) or ("需要合作撤离" if entry["faction"]=="shared" else "开放情况与条件以本局撤离列表为准")
-            exits.setdefault(name,[]).append([entry["id"],x,y,title,condition])
+            result = [entry["id"],x,y,title,condition]
+            if name == "the-lab":
+                result.append(lab_floor(position.get("y", 0)))
+            exits.setdefault(name,[]).append(result)
     data = {"assets":assets,"points":points,"exits":exits}
     (ROOT / "dist" / "map-data.js").write_text("window.TARKOV_MAPS = "+json.dumps(data,ensure_ascii=False,separators=(",",":"))+";\n", encoding="utf-8")
     print(f"Built {len(assets)} map views with {sum(map(len,points.values()))} objective positions")
+    print(f"Corrected {corrected_centres} inconsistent zone centres and skipped {alternate_records} redundant variant records")
+    for name in assets:
+        print(f"{name}: {len(points.get(name,[]))} objective positions, {len(exits.get(name,[]))} exits")
 
 
 if __name__ == "__main__":
