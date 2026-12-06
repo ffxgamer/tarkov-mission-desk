@@ -47,8 +47,8 @@ DETAILS = {
         ("取得机械钥匙（可在三层宿舍 205 房搜）", None, False),
         ("撤离后交铜怀表给 Prapor", None, False)]),
     "Pharmacist": ("药剂师", "两层宿舍一楼 114 房取设备箱。军事检查站蓝车后备厢的蓝夹克有概率出钥匙。", [
-        ("在 114 房取设备箱", "dorm114", True), ("进入两层宿舍 114 房", "dorm114", True),
-        ("找到检查站的车辆（可选）", None, False), ("撤离后交设备箱给 Therapist", None, False)]),
+        ("在 114 房取设备箱", "dorm114", True), ("找到检查站的车辆", None, False),
+        ("进入两层宿舍 114 房", "dorm114", True), ("撤离后交设备箱给 Therapist", None, False)]),
     "Every_Hunter_Knows_This": ("猎人必修课", "海关三层宿舍一楼到二楼的窗边平台触发。工厂还需去办公区三楼的可踹门房间。", [
         ("进入工厂办公区三楼的可踹门房间", None, False), ("踩海关三层宿舍的窗边楼梯平台", None, False)]),
     "Provide_Viewership": ("扩大收视（Provide Viewership）", "工业厂区内累计 15 个击杀。摄像机在北楼三层、一层、车库及南楼二层。", [

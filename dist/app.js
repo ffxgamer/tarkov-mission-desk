@@ -25,8 +25,12 @@ function load() {
   catch { return blank(); }
 }
 let state = load();
-let selected = 'customs';
+const initialMap = new URLSearchParams(location.hash.slice(1)).get('map');
+let selected = Object.hasOwn(maps,initialMap) ? initialMap : 'customs';
 let filter = 'open';
+let mapView = selected === initialMap;
+let mapZoom = 1;
+let selectedPin = null;
 const el = id => document.getElementById(id);
 const modal = el('modal');
 const localMode = ['localhost','127.0.0.1'].includes(location.hostname);
@@ -80,9 +84,7 @@ function render() {
     return '<button data-map="'+esc(map)+'" class="'+(map===selected?'active':'')+'" aria-pressed="'+(map===selected)+'">'+esc(map==='all'?'全部地图':map==='other'?'商人交付 / 其他':mapName(map))+'<span>'+count+'</span></button>';
   }).join('');
   const pool = tasks.filter(activeMap);
-  const counts = {open:pool.filter(t => status(t)==='accepted').length};
-  for (const key of ['ready','blocked','done']) counts[key] = pool.filter(t => availability(t)===key).length;
-  for (const [key,value] of Object.entries(counts)) el('num-'+key).textContent=value;
+  updateStats(pool);
   document.querySelectorAll('[data-filter]').forEach(button => button.setAttribute('aria-pressed',button.dataset.filter===filter));
   el('title').textContent=selected==='all'?'任务概览':selected==='other'?'商人交付 / 其他':mapName(selected);
   el('stock-count').textContent=Object.values(state.stock).filter(Boolean).length+' 项';
@@ -91,18 +93,28 @@ function render() {
     textMatch([t.name,t.en,t.trader,...t.maps.map(mapName)].join(' '),query));
   matches.sort((a,b) => (state.events[b.id]?.time || '').localeCompare(state.events[a.id]?.time || '') || a.name.localeCompare(b.name,'zh'));
   el('scope').textContent=matches.length+' 项 · 日志提供接取和交付线索，目标进度可在任务中手动修正。';
+  visibleTasks=matches;
+  renderMap(matches);
   el('tasks').innerHTML=matches.length ? matches.map(card).join('') : '<div class="empty">这里没有符合条件的任务。试试切换筛选，或添加你游戏里正在做的任务。</div>';
 }
+let visibleTasks=[];
+function updateStats(pool) {
+  const counts={open:pool.filter(t=>status(t)==='accepted').length};
+  for (const key of ['ready','blocked','done']) counts[key]=pool.filter(t=>availability(t)===key).length;
+  for (const [key,value] of Object.entries(counts)) el('num-'+key).textContent=value;
+}
 function card(task) {
-  const reqs=requirements(task);
   const outcome=availability(task);
   const comment=state.notes[task.id];
-  const supply=reqs.map(r => stockName(r.key)+' '+r.have+'/'+r.count).join(' · ');
-  return '<article class="card"><div class="card-head"><div><h2>'+esc(task.name)+'</h2><div class="sub">'+esc([task.en===task.name?'':task.en,task.trader,...task.maps.map(mapName)].filter(Boolean).join(' · '))+'</div></div><span class="badge '+outcome+'">'+(labels[outcome]||'待核对')+'</span></div>'+
+  return '<article class="card" id="task-'+task.id+'"><div class="card-head"><div><h2 tabindex="-1">'+esc(task.name)+'</h2><div class="sub">'+esc([task.en===task.name?'':task.en,task.trader,...task.maps.map(mapName)].filter(Boolean).join(' · '))+'</div></div><span class="badge '+outcome+'">'+(labels[outcome]||'待核对')+'</span></div>'+
    (task.guide?'<p>'+esc(task.guide)+'</p>':'')+
-   (supply && status(task)==='accepted'?'<span class="reqlist">物资 '+esc(supply)+'</span>':'')+
+   '<span class="reqlist" data-supply>'+esc(supplyLabel(task))+'</span>'+
    progress(task)+photos(task)+(comment?'<p class="note">'+esc(comment)+'</p>':'')+
    '<div class="card-actions"><button data-edit="'+task.id+'">进度与备注</button>'+links(task)+'</div></article>';
+}
+function supplyLabel(task) {
+  const reqs = status(task)==='accepted' ? requirements(task) : [];
+  return reqs.length ? '物资 '+reqs.map(r=>stockName(r.key)+' '+r.have+'/'+r.count).join(' · ') : '';
 }
 function recordedCount(task,goal) {
   if (status(task)==='handed_in' && !goal.optional) return goal.count;
@@ -111,19 +123,53 @@ function recordedCount(task,goal) {
 function progress(task) {
   if (!task.goals.length) return '';
   const required=task.goals.filter(goal=>!goal.optional);
-  const done=required.filter(goal=>(recordedCount(task,goal)??-1)>=goal.count).length;
-  const known=required.some(goal=>recordedCount(task,goal)!==undefined);
   const here=goal=> selected==='all' || selected==='other' || !goal.maps.length || goal.maps.includes(selected);
   const ordered=[...task.goals].sort((a,b)=>Number(here(b))-Number(here(a)));
-  return '<section class="task-progress" aria-label="任务目标进度"><div class="progress-head"><strong>目标进度</strong><span>'+
-    (known ? '已完成 '+done+' / '+required.length+' 项' : '尚未记录')+'</span></div><ul>'+
+  return '<section class="task-progress" aria-label="任务目标进度"><div class="progress-head"><strong>目标进度</strong><span data-summary>'+esc(progressLabel(task, required))+'</span></div><ul>'+
     ordered.map(goal=>{
       const count=recordedCount(task,goal);
       const mapList=goal.maps.length>4?'多图':goal.maps.map(mapName).join('、');
       return '<li class="'+(here(goal)?'':'other-map')+'"><span>'+esc(goal.text)+
         ((mapList||goal.optional)?'<small>'+esc([mapList,goal.optional?'可选':''].filter(Boolean).join(' · '))+'</small>':'')+
-        '</span><span class="goal-count '+(count>=goal.count?'complete':'')+'">'+(count===undefined?'未记录':count)+' / '+goal.count+'</span></li>';
+        '</span>'+goalControl(task,goal,count)+'</li>';
     }).join('')+'</ul></section>';
+}
+function progressLabel(task, required = task.goals.filter(goal=>!goal.optional)) {
+  if (!required.some(goal=>recordedCount(task,goal)!==undefined)) return '尚未记录';
+  const done=required.filter(goal=>(recordedCount(task,goal)??-1)>=goal.count).length;
+  return '已完成 '+done+' / '+required.length+' 项';
+}
+function goalControl(task,goal,count) {
+  const label=esc(goal.text);
+  const locked=status(task)==='handed_in' ? ' disabled' : '';
+  const data=' data-quest="'+task.id+'" data-goal="'+goal.id+'"';
+  if(goal.count===1) {
+    return '<label class="goal-count goal-check"><span data-value>'+(count===undefined?'未记录':count)+' / 1</span><input type="checkbox"'+data+' aria-label="完成：'+label+'"'+(count===1?' checked':'')+locked+'></label>';
+  }
+  return '<label class="goal-count goal-number"><input type="number" inputmode="numeric" min="0" max="'+goal.count+'" value="'+(count??'')+'" placeholder="未记录" aria-label="数量：'+label+'"'+data+locked+'> / '+goal.count+'</label>';
+}
+function updateGoal(input) {
+  const task=byId.get(input.dataset.quest);
+  const goal=task.goals.find(g=>g.id===input.dataset.goal);
+  if(status(task)==='handed_in' || !goal) return;
+  const counts=state.counts[task.id] ??= {};
+  if(input.type==='checkbox') counts[goal.id]=Number(input.checked);
+  else if(input.value.trim()) {
+    counts[goal.id]=Math.min(goal.count,qty(input.value));
+    input.value=counts[goal.id];
+  } else delete counts[goal.id];
+  save();
+  const card=el('task-'+task.id);
+  card.querySelector('[data-summary]').textContent=progressLabel(task);
+  const label=input.closest('label').querySelector('[data-value]');
+  if(label) label.textContent=counts[goal.id]+' / 1';
+  const badge=card.querySelector('.badge');
+  const result=availability(task);
+  badge.className='badge '+result;
+  badge.textContent=labels[result]||'待核对';
+  card.querySelector('[data-supply]').textContent=supplyLabel(task);
+  updateStats(tasks.filter(activeMap));
+  if(mapView) renderMap(visibleTasks);
 }
 function photos(task) {
   const list=questPhotos[task.id];
@@ -133,9 +179,56 @@ function photos(task) {
   return '<div class="spot-gallery" aria-label="任务地点图片">'+matching.map(([,caption,file,source])=>{
     const url=file.startsWith('https:')?file:'https://minio.tarkov.help/production/img/articles/'+file;
     const page=source.startsWith('https:')?source:'https://tarkov.help/en/quest/'+source;
-    return '<figure><a href="'+esc(url)+'" target="_blank" rel="noopener noreferrer"><img loading="lazy" referrerpolicy="no-referrer" src="'+esc(url)+'" alt="'+esc(caption)+'"></a>'+
+    return '<figure><button class="photo-button" type="button" data-image="'+esc(url)+'" data-caption="'+esc(caption)+'" data-credit="'+esc(page)+'" aria-label="放大：'+esc(caption)+'"><img loading="lazy" referrerpolicy="no-referrer" src="'+esc(url)+'" alt="'+esc(caption)+'"></button>'+
       '<figcaption>'+esc(caption)+' · <a href="'+esc(page)+'" target="_blank" rel="noopener noreferrer">图源</a></figcaption></figure>';
   }).join('')+'</div>';
+}
+function syncMapAddress() {
+  history.replaceState(null,'',mapView && Object.hasOwn(maps,selected) ? '#map='+encodeURIComponent(selected) : location.pathname+location.search);
+}
+function renderMap(matches) {
+  const panel=el('map-panel');
+  panel.hidden=!mapView;
+  el('map-view').setAttribute('aria-pressed',String(mapView));
+  if(!mapView) return;
+  const asset=window.TARKOV_MAPS?.assets[selected];
+  if(!asset) {
+    panel.innerHTML='<div class="empty">这张图暂缺可叠加点位的底图。下方可以查看该地图的任务、进度和攻略。</div>';
+    return;
+  }
+  const shown=new Set(matches.map(task=>task.id));
+  const groups=[];
+  for(const [taskId,goalId,x,y] of window.TARKOV_MAPS.points[selected]||[]) {
+    if(!shown.has(taskId)) continue;
+    const goal=byId.get(taskId).goals.find(g=>g.id===goalId);
+    if(!goal) continue;
+    const group=groups.find(g=>Math.hypot((g.x-x)*asset.ratio,g.y-y)<2.9);
+    const point={taskId,goalId,goal};
+    if(group) {
+      if(!group.points.some(p=>p.taskId===taskId&&p.goalId===goalId)) group.points.push(point);
+    } else groups.push({key:taskId+'-'+goalId+'-'+x+'-'+y,x,y,points:[point]});
+  }
+  const placed=new Set(groups.flatMap(group=>group.points.map(point=>point.taskId)));
+  const markers=groups.map((group,index)=>{
+    const done=group.points.every(p=>recordedCount(byId.get(p.taskId),p.goal)>=p.goal.count);
+    const title=[...new Set(group.points.map(p=>byId.get(p.taskId).name))].join('、');
+    return '<button type="button" class="map-pin'+(done?' pin-done':'')+'" style="left:'+group.x+'%;top:'+group.y+'%" data-pin="'+group.key+'" aria-pressed="'+(selectedPin===group.key)+'" aria-label="点位 '+(index+1)+' '+esc(title)+'" title="'+esc(title)+'">'+(index+1)+'</button>';
+  }).join('');
+  const active=groups.find(group=>group.key===selectedPin);
+  const detail=active?'<section class="point-details" tabindex="-1" aria-label="选中的任务点">'+active.points.map(p=>{
+    const task=byId.get(p.taskId);
+    const count=recordedCount(task,p.goal);
+    return '<div><strong>'+esc(task.name)+'</strong><p>'+esc(p.goal.text)+' · '+(count??'未记录')+' / '+p.goal.count+'</p>'+
+      '<div class="card-actions"><button data-jump="'+task.id+'">查看任务卡</button>'+links(task)+'</div></div>';
+  }).join('')+'</section>':'';
+  const previous=panel.querySelector('.map-scroll');
+  const scroll=[previous?.scrollLeft||0,previous?.scrollTop||0];
+  panel.innerHTML='<section class="map-box" aria-label="'+esc(mapName(selected))+'的任务地图"><header class="map-heading"><div><strong>'+esc(mapName(selected))+'任务地图</strong><p class="sub">'+groups.length+' 个点位 · '+placed.size+' / '+matches.length+' 项有坐标</p></div><div class="map-zoom"><button data-zoom="-0.5" aria-label="缩小地图">−</button><span class="map-zoom-value">'+mapZoom+'×</span><button data-zoom="0.5" aria-label="放大地图">＋</button></div></header>'+
+    '<div class="map-scroll" tabindex="0" aria-label="可滚动地图"><div class="mission-map" style="--ratio:'+asset.ratio+';--zoom:'+mapZoom+'"><img class="basemap" alt="'+esc(mapName(selected))+'平面图" src="'+esc(asset.src)+'">'+
+    asset.labels.map(([x,y,label])=>'<span class="landmark" style="left:'+x+'%;top:'+y+'%">'+esc(label)+'</span>').join('')+markers+'</div></div>'+detail+
+    '<p class="sub map-credit">底图 <a href="https://github.com/the-hideout/tarkov-dev-svg-maps" target="_blank" rel="noopener">'+esc(asset.author)+' / Tarkov.dev SVG Maps</a>（按地面层展示，<a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" target="_blank" rel="noopener">CC BY-NC-SA 4.0</a>）。无精确坐标的任务仍列在下方。</p></section>';
+  const viewport=panel.querySelector('.map-scroll');
+  viewport.scrollLeft=scroll[0];viewport.scrollTop=scroll[1];
 }
 function links(task) {
   const map = selected==='all' || !task.maps.includes(selected) ? task.maps[0] : selected;
@@ -199,13 +292,41 @@ async function sync() {
   catch{el('sync-info').textContent='暂时无法读取本机日志，可重试或导入进度。';}
   finally{el('sync').disabled=false;}
 }
-el('maps').onclick=event=>{const button=event.target.closest('[data-map]');if(button){selected=button.dataset.map;render();}};
+el('maps').onclick=event=>{const button=event.target.closest('[data-map]');if(button){selected=button.dataset.map;selectedPin=null;mapZoom=1;syncMapAddress();render();}};
 document.querySelector('.stats').onclick=event=>{const button=event.target.closest('[data-filter]');if(button){filter=button.dataset.filter;el('filter').value=filter;render();}};
 el('filter').onchange=event=>{filter=event.target.value;render();};
 el('search').oninput=render;
 el('inventory').onclick=inventory;
 el('add').onclick=add;
-el('tasks').onclick=event=>{const button=event.target.closest('[data-edit]');if(button)edit(byId.get(button.dataset.edit));};
+el('tasks').onclick=event=>{
+  const button=event.target.closest('[data-edit]');
+  if(button) edit(byId.get(button.dataset.edit));
+  const photo=event.target.closest('[data-image]');
+  if(photo) open(photo.dataset.caption,'<figure class="lightbox"><img src="'+esc(photo.dataset.image)+'" alt="'+esc(photo.dataset.caption)+'" referrerpolicy="no-referrer"><figcaption><a href="'+esc(photo.dataset.credit)+'" target="_blank" rel="noopener noreferrer">查看图片来源</a></figcaption></figure>');
+};
+el('tasks').onchange=event=>{if(event.target.matches('input[data-goal]')) updateGoal(event.target);};
+el('map-view').onclick=()=>{
+  mapView=!mapView;
+  if(mapView && (selected==='all'||selected==='other')) selected='customs';
+  selectedPin=null;mapZoom=1;syncMapAddress();render();
+};
+el('map-panel').onclick=event=>{
+  const pin=event.target.closest('[data-pin]');
+  const zoom=event.target.closest('[data-zoom]');
+  const jump=event.target.closest('[data-jump]');
+  if(pin){selectedPin=pin.dataset.pin;renderMap(visibleTasks);el('map-panel').querySelector('.point-details')?.focus();}
+  if(zoom){
+    mapZoom=Math.max(1,Math.min(3,mapZoom+Number(zoom.dataset.zoom)));
+    const canvas=el('map-panel').querySelector('.mission-map');
+    canvas.style.setProperty('--zoom',mapZoom);
+    el('map-panel').querySelector('.map-zoom-value').textContent=mapZoom+'×';
+  }
+  if(jump){
+    const card=el('task-'+jump.dataset.jump);
+    card?.scrollIntoView({block:'start',behavior:'smooth'});
+    card?.querySelector('h2')?.focus({preventScroll:true});
+  }
+};
 modal.onclick=event=>{
   if(event.target.closest('[data-close]')) modal.close();
   const button=event.target.closest('[data-track]');
