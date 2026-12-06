@@ -1,5 +1,21 @@
 'use strict';
 const {tasks, maps, items} = window.TARKOV;
+const questPhotos = {
+  '66b38e144f2ab7cc530c3fe7': [
+    ['customs','海关三层宿舍 · 窗边楼梯平台','f6683dad-1eed-407e-bf51-7605858afc1e.webp','every-hunter-knows'],
+    ['factory','工厂办公区三楼 · 可踹门房间','3efa4ae7-17de-4d6c-b827-ab9439f4b7ec.webp','every-hunter-knows'],
+  ],
+  '5936da9e86f7742d65037edf': [
+    ['customs','三层宿舍 205 · 衣柜旁的夹克','phpLGWB93.webp','background-check'],
+    ['customs','工地油罐车 · 踏板旁的铜怀表','chasy-na-polu-mezhdu-pedalyami-i-sidenem.webp','background-check'],
+  ],
+  '5969f9e986f7741dde183a50': [
+    ['customs','两层宿舍 114 · 保险柜上的设备箱','karbonovyj-kejs-na-sejfe-v-komnate-114.webp','pharmacist'],
+  ],
+  '675c15fbf7da9792a4059871': [
+    ['customs','海关工业厂区 · 摄像机与击杀范围地图','https://kappapath.com/img/q/provide-viewership.webp','https://kappapath.com/quests/provide-viewership'],
+  ],
+};
 const byId = new Map(tasks.map(task => [task.id, task]));
 const storageKey = 'tarkov-pve-mission-desk-v1';
 const labels = {accepted:'已接取候选', handed_in:'已交付', failed:'已失败', ready:'可推进', blocked:'缺少物资', verify:'待核对', done:'已完成', unknown:'未追踪'};
@@ -80,15 +96,46 @@ function render() {
 function card(task) {
   const reqs=requirements(task);
   const outcome=availability(task);
-  const goals=objectivesFor(task);
-  const checked=goals.filter(goal => (state.counts[task.id]?.[goal.id] || 0) >= goal.count).length;
   const comment=state.notes[task.id];
   const supply=reqs.map(r => stockName(r.key)+' '+r.have+'/'+r.count).join(' · ');
   return '<article class="card"><div class="card-head"><div><h2>'+esc(task.name)+'</h2><div class="sub">'+esc([task.en===task.name?'':task.en,task.trader,...task.maps.map(mapName)].filter(Boolean).join(' · '))+'</div></div><span class="badge '+outcome+'">'+(labels[outcome]||'待核对')+'</span></div>'+
    (task.guide?'<p>'+esc(task.guide)+'</p>':'')+
    (supply && status(task)==='accepted'?'<span class="reqlist">物资 '+esc(supply)+'</span>':'')+
-   (comment?'<p class="note">'+esc(comment)+'</p>':'')+
-   '<div class="card-actions"><button data-edit="'+task.id+'">进度与备注'+(checked?' · '+checked+'/'+goals.length:'')+'</button>'+links(task)+'</div></article>';
+   progress(task)+photos(task)+(comment?'<p class="note">'+esc(comment)+'</p>':'')+
+   '<div class="card-actions"><button data-edit="'+task.id+'">进度与备注</button>'+links(task)+'</div></article>';
+}
+function recordedCount(task,goal) {
+  if (status(task)==='handed_in' && !goal.optional) return goal.count;
+  return state.counts[task.id]?.[goal.id];
+}
+function progress(task) {
+  if (!task.goals.length) return '';
+  const required=task.goals.filter(goal=>!goal.optional);
+  const done=required.filter(goal=>(recordedCount(task,goal)??-1)>=goal.count).length;
+  const known=required.some(goal=>recordedCount(task,goal)!==undefined);
+  const here=goal=> selected==='all' || selected==='other' || !goal.maps.length || goal.maps.includes(selected);
+  const ordered=[...task.goals].sort((a,b)=>Number(here(b))-Number(here(a)));
+  return '<section class="task-progress" aria-label="任务目标进度"><div class="progress-head"><strong>目标进度</strong><span>'+
+    (known ? '已完成 '+done+' / '+required.length+' 项' : '尚未记录')+'</span></div><ul>'+
+    ordered.map(goal=>{
+      const count=recordedCount(task,goal);
+      const mapList=goal.maps.length>4?'多图':goal.maps.map(mapName).join('、');
+      return '<li class="'+(here(goal)?'':'other-map')+'"><span>'+esc(goal.text)+
+        ((mapList||goal.optional)?'<small>'+esc([mapList,goal.optional?'可选':''].filter(Boolean).join(' · '))+'</small>':'')+
+        '</span><span class="goal-count '+(count>=goal.count?'complete':'')+'">'+(count===undefined?'未记录':count)+' / '+goal.count+'</span></li>';
+    }).join('')+'</ul></section>';
+}
+function photos(task) {
+  const list=questPhotos[task.id];
+  if (!list) return '';
+  const matching=list.filter(([map])=>selected==='all' || map===selected || (selected==='night-factory' && map==='factory'));
+  if (!matching.length) return '';
+  return '<div class="spot-gallery" aria-label="任务地点图片">'+matching.map(([,caption,file,source])=>{
+    const url=file.startsWith('https:')?file:'https://minio.tarkov.help/production/img/articles/'+file;
+    const page=source.startsWith('https:')?source:'https://tarkov.help/en/quest/'+source;
+    return '<figure><a href="'+esc(url)+'" target="_blank" rel="noopener noreferrer"><img loading="lazy" referrerpolicy="no-referrer" src="'+esc(url)+'" alt="'+esc(caption)+'"></a>'+
+      '<figcaption>'+esc(caption)+' · <a href="'+esc(page)+'" target="_blank" rel="noopener noreferrer">图源</a></figcaption></figure>';
+  }).join('')+'</div>';
 }
 function links(task) {
   const map = selected==='all' || !task.maps.includes(selected) ? task.maps[0] : selected;
@@ -102,13 +149,13 @@ function open(title, body) {
 }
 function edit(task) {
   const choices=['unknown','accepted','handed_in','failed'].map(key => '<option value="'+key+'" '+(status(task)===key?'selected':'')+'>'+({unknown:'未追踪',accepted:'进行中',handed_in:'已交付',failed:'失败'}[key])+'</option>').join('');
-  open(task.name,'<div class="detail-actions">'+links(task)+'</div><form id="edit-form"><label class="form-field">任务状态<select name="status">'+choices+'</select></label><div>'+task.goals.map(goal => '<label class="objective"><span>'+esc(goal.text)+(goal.maps.length?'<small class="sub"> · '+esc(goal.maps.map(mapName).join('、'))+'</small>':'')+'</span><span><input type="number" min="0" max="'+goal.count+'" value="'+(state.counts[task.id]?.[goal.id]||0)+'" name="'+goal.id+'"> / '+goal.count+'</span></label>').join('')+'</div><label class="form-field">备注<textarea name="note" maxlength="3000" placeholder="例如：宿舍点已踩，下次只去厂区。">'+esc(state.notes[task.id])+'</textarea></label><div class="dialog-actions"><button type="button" data-close>取消</button><button class="primary">保存</button></div></form>');
+  open(task.name,'<div class="detail-actions">'+links(task)+'</div><form id="edit-form"><label class="form-field">任务状态<select name="status">'+choices+'</select></label><div>'+task.goals.map(goal => '<label class="objective"><span>'+esc(goal.text)+(goal.maps.length?'<small class="sub"> · '+esc(goal.maps.map(mapName).join('、'))+'</small>':'')+'</span><span><input type="number" min="0" max="'+goal.count+'" value="'+(recordedCount(task,goal)??'')+'" placeholder="未记录" name="'+goal.id+'"> / '+goal.count+'</span></label>').join('')+'</div><label class="form-field">备注<textarea name="note" maxlength="3000" placeholder="例如：宿舍点已踩，下次只去厂区。">'+esc(state.notes[task.id])+'</textarea></label><div class="dialog-actions"><button type="button" data-close>取消</button><button class="primary">保存</button></div></form>');
   el('edit-form').onsubmit=event => {
     event.preventDefault();
     const data=new FormData(event.target);
     if (data.get('status')!==status(task)) state.manual[task.id]={status:data.get('status'),at:Date.now()};
     state.notes[task.id]=data.get('note').trim();
-    state.counts[task.id]=Object.fromEntries(task.goals.map(goal=>[goal.id,Math.min(goal.count,qty(data.get(goal.id)))]));
+    state.counts[task.id]=Object.fromEntries(task.goals.filter(goal=>data.get(goal.id)!=='').map(goal=>[goal.id,Math.min(goal.count,qty(data.get(goal.id)))]));
     save(); modal.close(); render();
   };
 }
@@ -137,8 +184,8 @@ function acceptReport(report) {
   if (localMode && report.local_observations) {
     for (const [questId, counts] of Object.entries(report.local_observations)) {
       const task = byId.get(questId);
-      if (!task || state.counts[questId]) continue;
-      state.counts[questId] = Object.fromEntries(task.goals.filter(g => Object.hasOwn(counts,g.id)).map(g => [g.id,Math.min(g.count,qty(counts[g.id]))]));
+      if (!task) continue;
+      state.counts[questId] = {...Object.fromEntries(task.goals.filter(g => Object.hasOwn(counts,g.id)).map(g => [g.id,Math.min(g.count,qty(counts[g.id]))])), ...state.counts[questId]};
     }
   }
   state.confirmed=typeof report.last_pve_profile_confirmation==='string'?report.last_pve_profile_confirmation.slice(0,16):'';
