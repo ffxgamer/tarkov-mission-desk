@@ -31,6 +31,9 @@ let filter = 'open';
 let mapView = selected === initialMap;
 let mapZoom = 1;
 let selectedPin = null;
+let showExits = true;
+const merchantNames={Prapor:'俄商',Therapist:'医生',Fence:'黑商',Skier:'滑雪者',Peacekeeper:'美商',Mechanic:'机械师',Ragman:'服装商',Jaeger:'猎人',Lightkeeper:'灯塔守护者',Ref:'裁判'};
+const merchantName=task=>merchantNames[task.trader]||'其他商人';
 const el = id => document.getElementById(id);
 const modal = el('modal');
 const localMode = ['localhost','127.0.0.1'].includes(location.hostname);
@@ -90,7 +93,7 @@ function render() {
   el('stock-count').textContent=Object.values(state.stock).filter(Boolean).length+' 项';
   const query=el('search').value.trim();
   const matches= pool.filter(t => (filter==='all' || (filter==='open' ? status(t)==='accepted' : availability(t)===filter)) &&
-    textMatch([t.name,t.en,t.trader,...t.maps.map(mapName)].join(' '),query));
+    textMatch([t.name,t.en,t.trader,merchantName(t),...t.maps.map(mapName)].join(' '),query));
   matches.sort((a,b) => (state.events[b.id]?.time || '').localeCompare(state.events[a.id]?.time || '') || a.name.localeCompare(b.name,'zh'));
   el('scope').textContent=matches.length+' 项 · 日志提供接取和交付线索，目标进度可在任务中手动修正。';
   visibleTasks=matches;
@@ -106,7 +109,7 @@ function updateStats(pool) {
 function card(task) {
   const outcome=availability(task);
   const comment=state.notes[task.id];
-  return '<article class="card" id="task-'+task.id+'"><div class="card-head"><div><h2 tabindex="-1">'+esc(task.name)+'</h2><div class="sub">'+esc([task.en===task.name?'':task.en,task.trader,...task.maps.map(mapName)].filter(Boolean).join(' · '))+'</div></div><span class="badge '+outcome+'">'+(labels[outcome]||'待核对')+'</span></div>'+
+  return '<article class="card" id="task-'+task.id+'"><div class="card-head"><div><h2 tabindex="-1">'+esc(task.name)+'</h2><div class="sub">'+esc([merchantName(task),...task.maps.map(mapName)].filter(Boolean).join(' · '))+'</div></div><span class="badge '+outcome+'">'+(labels[outcome]||'待核对')+'</span></div>'+
    (task.guide?'<p>'+esc(task.guide)+'</p>':'')+
    '<span class="reqlist" data-supply>'+esc(supplyLabel(task))+'</span>'+
    progress(task)+photos(task)+(comment?'<p class="note">'+esc(comment)+'</p>':'')+
@@ -215,18 +218,27 @@ function renderMap(matches) {
     return '<button type="button" class="map-pin'+(done?' pin-done':'')+'" style="left:'+group.x+'%;top:'+group.y+'%" data-pin="'+group.key+'" aria-pressed="'+(selectedPin===group.key)+'" aria-label="点位 '+(index+1)+' '+esc(title)+'" title="'+esc(title)+'">'+(index+1)+'</button>';
   }).join('');
   const active=groups.find(group=>group.key===selectedPin);
-  const detail=active?'<section class="point-details" tabindex="-1" aria-label="选中的任务点">'+active.points.map(p=>{
-    const task=byId.get(p.taskId);
-    const count=recordedCount(task,p.goal);
-    return '<div><strong>'+esc(task.name)+'</strong><p>'+esc(p.goal.text)+' · '+(count??'未记录')+' / '+p.goal.count+'</p>'+
+  const byTask=new Map();
+  for(const point of active?.points||[]) {
+    if(!byTask.has(point.taskId)) byTask.set(point.taskId,[]);
+    byTask.get(point.taskId).push(point.goal);
+  }
+  const exits=showExits?(window.TARKOV_MAPS.exits?.[selected]||[]):[];
+  const exitMarkers=exits.map(([id,x,y,name])=>'<button class="exit-pin" style="left:'+x+'%;top:'+y+'%" data-exit="'+esc(id)+'" aria-label="撤离点：'+esc(name)+'" title="'+esc(name)+'" aria-pressed="'+(selectedPin===id)+'">撤</button>').join('');
+  const activeExit=exits.find(([id])=>id===selectedPin);
+  let detail='';
+  if(active) detail='<section class="point-details" tabindex="-1" aria-label="选中的任务点">'+[...byTask].map(([taskId,goals])=>{
+    const task=byId.get(taskId);
+    return '<div><strong>'+esc(task.name)+'</strong>'+goals.map(goal=>'<p>'+esc(goal.text)+' · '+(recordedCount(task,goal)??'未记录')+' / '+goal.count+'</p>').join('')+
       '<div class="card-actions"><button data-jump="'+task.id+'">查看任务卡</button>'+links(task)+'</div></div>';
-  }).join('')+'</section>':'';
+  }).join('')+'</section>';
+  if(activeExit) detail='<section class="point-details" tabindex="-1" aria-label="撤离点详情"><div><strong>'+esc(activeExit[3])+'</strong><p>'+esc(activeExit[4])+'</p></div></section>';
   const previous=panel.querySelector('.map-scroll');
   const scroll=[previous?.scrollLeft||0,previous?.scrollTop||0];
-  panel.innerHTML='<section class="map-box" aria-label="'+esc(mapName(selected))+'的任务地图"><header class="map-heading"><div><strong>'+esc(mapName(selected))+'任务地图</strong><p class="sub">'+groups.length+' 个点位 · '+placed.size+' / '+matches.length+' 项有坐标</p></div><div class="map-zoom"><button data-zoom="-0.5" aria-label="缩小地图">−</button><span class="map-zoom-value">'+mapZoom+'×</span><button data-zoom="0.5" aria-label="放大地图">＋</button></div></header>'+
+  panel.innerHTML='<section class="map-box" aria-label="'+esc(mapName(selected))+'的任务地图"><header class="map-heading"><div><strong>'+esc(mapName(selected))+'任务地图</strong><p class="sub">'+groups.length+' 个点位 · '+placed.size+' / '+matches.length+' 项有坐标</p></div><div class="map-zoom"><label class="exit-toggle"><input type="checkbox" id="show-exits" '+(showExits?'checked':'')+'> PMC 撤离点</label><button data-zoom="-0.5" aria-label="缩小地图">−</button><span class="map-zoom-value">'+mapZoom+'×</span><button data-zoom="0.5" aria-label="放大地图">＋</button></div></header>'+
     '<div class="map-scroll" tabindex="0" aria-label="可滚动地图"><div class="mission-map" style="--ratio:'+asset.ratio+';--zoom:'+mapZoom+'"><img class="basemap" alt="'+esc(mapName(selected))+'平面图" src="'+esc(asset.src)+'">'+
-    asset.labels.map(([x,y,label])=>'<span class="landmark" style="left:'+x+'%;top:'+y+'%">'+esc(label)+'</span>').join('')+markers+'</div></div>'+detail+
-    '<p class="sub map-credit">底图 <a href="https://github.com/the-hideout/tarkov-dev-svg-maps" target="_blank" rel="noopener">'+esc(asset.author)+' / Tarkov.dev SVG Maps</a>（按地面层展示，<a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" target="_blank" rel="noopener">CC BY-NC-SA 4.0</a>）。无精确坐标的任务仍列在下方。</p></section>';
+    asset.labels.map(([x,y,label])=>'<span class="landmark" style="left:'+x+'%;top:'+y+'%">'+esc(label)+'</span>').join('')+markers+exitMarkers+'</div></div>'+detail+
+    '<p class="sub map-credit">底图 <a href="https://github.com/the-hideout/tarkov-dev-svg-maps" target="_blank" rel="noopener">'+esc(asset.author)+' 绘制的社区底图</a>（按地面层展示，<a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" target="_blank" rel="noopener">CC BY-NC-SA 4.0</a>）。无精确坐标的任务仍列在下方。</p></section>';
   const viewport=panel.querySelector('.map-scroll');
   viewport.scrollLeft=scroll[0];viewport.scrollTop=scroll[1];
 }
@@ -234,7 +246,7 @@ function links(task) {
   const map = selected==='all' || !task.maps.includes(selected) ? task.maps[0] : selected;
   const mapLink = map ? '<a href="https://tarkovtaskmap.github.io/zh/tasks/map/'+encodeURIComponent(map)+'/" target="_blank" rel="noopener">地图攻略</a>' : '';
   return '<a href="https://www.eftarkov.com/task/'+task.id+'" target="_blank" rel="noopener">中文攻略</a>'+
-    mapLink+(task.wiki?'<a href="'+esc(task.wiki)+'" target="_blank" rel="noopener">Wiki</a>':'');
+    mapLink+(task.wiki?'<a href="'+esc(task.wiki)+'" target="_blank" rel="noopener">参考百科</a>':'');
 }
 function open(title, body) {
   el('modal-body').innerHTML='<div class="dialog-title"><h2>'+esc(title)+'</h2><button type="button" data-close aria-label="关闭">×</button></div>'+body;
@@ -265,7 +277,7 @@ function inventory() {
 }
 function add() {
   open('从任务目录添加','<label class="form-field">搜索任务<input id="catalog-search" type="search" placeholder="输入任务名称"></label><div id="catalog-results" class="catalog-results"></div>');
-  const draw=()=>{const query=el('catalog-search').value.trim();el('catalog-results').innerHTML=tasks.filter(t=>(query || activeMap(t))&&textMatch(t.name+' '+t.en,query)).slice(0,35).map(t=>'<button data-track="'+t.id+'">'+esc(t.name)+' <small class="sub">'+esc(t.trader)+'</small></button>').join('')||'<p>没有找到任务。</p>';};
+  const draw=()=>{const query=el('catalog-search').value.trim();el('catalog-results').innerHTML=tasks.filter(t=>(query || activeMap(t))&&textMatch(t.name+' '+t.en,query)).slice(0,35).map(t=>'<button data-track="'+t.id+'">'+esc(t.name)+' <small class="sub">'+esc(merchantName(t))+'</small></button>').join('')||'<p>没有找到任务。</p>';};
   el('catalog-search').oninput=draw; draw();
 }
 function acceptReport(report) {
@@ -313,8 +325,9 @@ el('map-view').onclick=()=>{
 el('map-panel').onclick=event=>{
   const pin=event.target.closest('[data-pin]');
   const zoom=event.target.closest('[data-zoom]');
+  const exit=event.target.closest('[data-exit]');
   const jump=event.target.closest('[data-jump]');
-  if(pin){selectedPin=pin.dataset.pin;renderMap(visibleTasks);el('map-panel').querySelector('.point-details')?.focus();}
+  if(pin||exit){selectedPin=pin?.dataset.pin||exit.dataset.exit;renderMap(visibleTasks);el('map-panel').querySelector('.point-details')?.focus();}
   if(zoom){
     mapZoom=Math.max(1,Math.min(3,mapZoom+Number(zoom.dataset.zoom)));
     const canvas=el('map-panel').querySelector('.mission-map');
@@ -326,6 +339,12 @@ el('map-panel').onclick=event=>{
     card?.scrollIntoView({block:'start',behavior:'smooth'});
     card?.querySelector('h2')?.focus({preventScroll:true});
   }
+};
+el('map-panel').onchange=event=>{
+  if(event.target.id!=='show-exits') return;
+  showExits=event.target.checked;
+  if(!showExits && !el('map-panel').querySelector('[data-pin][aria-pressed="true"]')) selectedPin=null;
+  renderMap(visibleTasks);el('show-exits')?.focus();
 };
 modal.onclick=event=>{
   if(event.target.closest('[data-close]')) modal.close();
