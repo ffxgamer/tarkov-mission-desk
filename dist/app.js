@@ -26,6 +26,9 @@ function load() {
 }
 let state = load();
 let progressRevision = 0;
+let logDirectory;
+let autoRefreshTimer;
+const canLinkLogs=typeof window.showDirectoryPicker==='function';
 const initialMap = new URLSearchParams(location.hash.slice(1)).get('map');
 let selected = Object.hasOwn(maps,initialMap) ? initialMap : 'customs';
 let filter = 'open';
@@ -351,38 +354,85 @@ function add() {
   const draw=()=>{const query=el('catalog-search').value.trim();el('catalog-results').innerHTML=tasks.filter(t=>(query || activeMap(t))&&textMatch(t.name+' '+t.en,query)).slice(0,35).map(t=>'<button data-track="'+t.id+'">'+esc(t.name)+' <small class="sub">'+esc(merchantName(t))+'</small></button>').join('')||'<p>没有找到任务。</p>';};
   el('catalog-search').oninput=draw; draw();
 }
-function acceptReport(report) {
+function acceptReport(report, {resumeLocal=false}={}) {
   if (report?.source!=='pve_quest_notifications_only' || !Array.isArray(report.latest_events_by_quest)) throw Error('请选择 PvE 助手导出的进度 JSON。');
-  for (const e of report.latest_events_by_quest) {
-    if (!e || !byId.has(e.quest_id) || !['accepted','handed_in','failed'].includes(e.last_observed_event) || !/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(e.event_time)) continue;
-    if ((state.events[e.quest_id]?.time || '')<=e.event_time) state.events[e.quest_id]={status:e.last_observed_event,time:e.event_time};
+  let updated=0;
+  let changed=resumeLocal && !state.autoSync;
+  if(resumeLocal) state.autoSync=true;
+  for(const e of report.latest_events_by_quest) {
+    if(!e || typeof e.quest_id!=='string' || !/^[a-f0-9]{24}$/.test(e.quest_id) ||
+       !['accepted','handed_in','failed'].includes(e.last_observed_event) ||
+       !/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(e.event_time)) continue;
+    const previous=state.events[e.quest_id];
+    if(previous && (previous.time>e.event_time || (previous.time===e.event_time && previous.status===e.last_observed_event))) continue;
+    state.events[e.quest_id]={status:e.last_observed_event,time:e.event_time};
+    updated++;
+    changed=true;
   }
-  if (localMode && report.local_observations) {
-    for (const [questId, counts] of Object.entries(report.local_observations)) {
-      const task = byId.get(questId);
-      if (!task) continue;
-      state.counts[questId] = {...Object.fromEntries(task.goals.filter(g => Object.hasOwn(counts,g.id)).map(g => [g.id,Math.min(g.count,qty(counts[g.id]))])), ...state.counts[questId]};
+  if(localMode && report.local_observations) {
+    for(const [questId, counts] of Object.entries(report.local_observations)) {
+      const task=byId.get(questId);
+      if(!task || !counts) continue;
+      for(const goal of task.goals) {
+        if(!Object.hasOwn(counts,goal.id) || Object.hasOwn(state.counts[questId]||{},goal.id)) continue;
+        (state.counts[questId]??={})[goal.id]=Math.min(goal.count,qty(counts[goal.id]));
+        changed=true;
+      }
     }
   }
-  state.confirmed=typeof report.last_pve_profile_confirmation==='string'?report.last_pve_profile_confirmation.slice(0,16):'';
-  if(save()) el('sync-info').textContent='日志已更新'+(state.confirmed?' · '+state.confirmed:'');
-  render();
+  const confirmed=typeof report.last_pve_profile_confirmation==='string'?report.last_pve_profile_confirmation.slice(0,16):'';
+  if(confirmed>state.confirmed){state.confirmed=confirmed;changed=true;}
+  if(changed) render();
+  if(!changed || save()) {
+    const unknown=Object.entries(state.events).filter(([id,event])=>
+      !byId.has(id) && event.status==='accepted' && (!state.since || event.time.slice(0,10)>=state.since)).length;
+    el('sync-info').textContent='日志已扫描 · '+(updated?'更新 '+updated+' 项':'无新事件')+
+      (unknown?' · '+unknown+' 项待补目录资料':'')+
+      (state.confirmed?' · PvE 角色确认 '+state.confirmed:'');
+  }
 }
 const importHint='进度保存在此浏览器。可从本机 Logs 文件夹导入。';
 const clearedHint='进度已清除。点击导入进度可重新读取本机日志。';
-async function sync() {
+function stopAutoRefresh() {
+  clearInterval(autoRefreshTimer);
+  el('auto-refresh').checked=false;
+}
+function refreshControls() {
+  el('auto-refresh-option').hidden=!(localMode || logDirectory);
+}
+async function sync({choose=false,automatic=false}={}) {
+  if(!localMode && !canLinkLogs) {el('log-folder').click();return;}
   const revision=++progressRevision;
   el('sync').disabled=true;
   el('sync-info').textContent='正在扫描本机 PvE 日志…';
   try {
-    const response=await fetch('/api/events',{cache:'no-store'});
-    if(!response.ok) throw Error();
-    const report=await response.json();
+    let report;
+    if(localMode) {
+      const response=await fetch('/api/events',{cache:'no-store'});
+      if(!response.ok) throw Error('暂时无法读取本机日志，可重试或导入进度。');
+      report=await response.json();
+    } else {
+      const directory=choose || !logDirectory
+        ? await window.showDirectoryPicker({id:'tarkov-pve-logs',mode:'read'})
+        : logDirectory;
+      report=await tarkovLogImport.fromDirectory(directory);
+      if(revision!==progressRevision) return;
+      logDirectory=directory;
+      refreshControls();
+    }
     if(revision!==progressRevision) return;
-    state.autoSync=true;
-    acceptReport(report);
-  } catch {
-    if(revision===progressRevision) el('sync-info').textContent='暂时无法读取本机日志，可重试或导入进度。';
+    acceptReport(report,{resumeLocal:localMode});
+  } catch(error) {
+    if(revision!==progressRevision) return;
+    if(automatic) stopAutoRefresh();
+    if(error.name==='NotAllowedError' || error.name==='SecurityError') {
+      stopAutoRefresh();
+      logDirectory=undefined;
+      refreshControls();
+      el('sync-info').textContent='日志目录访问受限。可重新选择目录，或在导入进度里单次读取。';
+    } else {
+      el('sync-info').textContent=error.name==='AbortError'?'已取消选择日志目录。':(error.message||'无法读取本机日志。');
+    }
   } finally {
     el('sync').disabled=false;
   }
@@ -452,12 +502,23 @@ modal.onclick=event=>{
   const button=event.target.closest('[data-track]');
   if(button)edit(byId.get(button.dataset.track));
 };
-el('sync').onclick=sync;
+el('sync').onclick=()=>sync();
+el('auto-refresh').onchange=event=>{
+  if(!event.target.checked){stopAutoRefresh();return;}
+  autoRefreshTimer=setInterval(()=>{
+    if(document.hidden || modal.open || el('sync').disabled || document.activeElement?.matches('[data-goal]')) return;
+    sync({automatic:true});
+  },60000);
+};
 el('import').onclick=()=>{
   open('导入进度','<p>选择《逃离塔科夫》游戏目录里的 <strong>Logs</strong> 文件夹。浏览器只读取日志中的 PvE 任务事件。</p>'+
-    '<div class="dialog-actions"><button type="button" data-pick="file">选择进度 JSON</button><button type="button" class="primary" data-pick="log-folder">选择 Logs 文件夹</button></div>');
+    '<div class="dialog-actions"><button type="button" data-pick="file">选择进度 JSON</button>'+
+    '<button type="button" data-pick="log-folder">单次读取 Logs</button>'+
+    (!localMode && canLinkLogs?'<button type="button" class="primary" data-pick="link-logs">连接 Logs 文件夹</button>':'')+'</div>');
   for(const button of modal.querySelectorAll('[data-pick]')) button.onclick=()=>{
-    modal.close();el(button.dataset.pick).click();
+    modal.close();
+    if(button.dataset.pick==='link-logs') sync({choose:true});
+    else el(button.dataset.pick).click();
   };
 };
 el('log-folder').onchange=event=>importProgress(event.target,tarkovLogImport.fromFiles);
@@ -470,6 +531,9 @@ el('clear-progress').onclick=()=>{
     try { localStorage.setItem(storageKey,JSON.stringify(next)); }
     catch { modal.close();el('sync-info').textContent=SAVE_ERROR;return; }
     progressRevision++;
+    stopAutoRefresh();
+    logDirectory=undefined;
+    refreshControls();
     state=next;
     selectedPin=null;
     modal.close();
@@ -481,6 +545,11 @@ window.addEventListener('storage',event=>{
   if(event.key!==storageKey) return;
   progressRevision++;
   state=load();
+  if(!state.autoSync && !Object.keys(state.events).length) {
+    stopAutoRefresh();
+    logDirectory=undefined;
+    refreshControls();
+  }
   render();
   el('sync-info').textContent=state.autoSync ? importHint : (Object.keys(state.events).length ? importHint : clearedHint);
 });
@@ -489,7 +558,7 @@ window.addEventListener('hashchange',()=>{
   if(!Object.hasOwn(maps,map)) return;
   selected=map;mapView=true;selectedPin=null;resetCamera();render();
 });
-if (!localMode) el('sync').hidden=true;
+refreshControls();
 render();
 if(localMode && state.autoSync) sync();
 else el('sync-info').textContent=state.autoSync || Object.keys(state.events).length ? importHint : clearedHint;

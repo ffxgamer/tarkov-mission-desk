@@ -90,5 +90,18 @@ const tarkovLogImport = (() => {
     return {source:'pve_quest_notifications_only',last_pve_profile_confirmation:confirmed.time.slice(0,19),latest_events_by_quest:[...latest.values()]};
   }
 
-  return {fromFiles};
+  async function fromDirectory(directory) {
+    const files=[];
+    for await(const session of directory.values()) {
+      if(session.kind!=='directory' || !session.name.startsWith('log_')) continue;
+      for await(const entry of session.values()) {
+        if(entry.kind!=='file' || !filePattern.test(entry.name)) continue;
+        files.push({name:entry.name,webkitRelativePath:session.name+'/'+entry.name,
+          text:async ()=>(await entry.getFile()).text()});
+      }
+    }
+    return fromFiles(files);
+  }
+
+  return {fromFiles,fromDirectory};
 })();
