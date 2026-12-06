@@ -374,7 +374,13 @@ async function sync() {
   catch{el('sync-info').textContent='暂时无法读取本机日志，可重试或导入进度。';}
   finally{el('sync').disabled=false;}
 }
-el('maps').onclick=event=>{const button=event.target.closest('[data-map]');if(button){selected=button.dataset.map;selectedPin=null;resetCamera();syncMapAddress();render();}};
+el('maps').onclick=event=>{
+  const button=event.target.closest('[data-map]');
+  if(!button) return;
+  selected=button.dataset.map;
+  if(!Object.hasOwn(maps,selected)) mapView=false;
+  selectedPin=null;resetCamera();syncMapAddress();render();
+};
 document.querySelector('.stats').onclick=event=>{const button=event.target.closest('[data-filter]');if(button){filter=button.dataset.filter;el('filter').value=filter;render();}};
 el('filter').onchange=event=>{filter=event.target.value;render();};
 el('search').oninput=render;
