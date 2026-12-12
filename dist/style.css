@@ -81,3 +81,15 @@ a.guide-link:hover{background:#214464;color:white}
 #guide-dialog .reader{min-width:0;min-height:0}
 #guide-dialog .pane-heading{flex-wrap:wrap;gap:.4rem}
 #guide-dialog .dialog-title button{flex-shrink:0}
+.ranking{padding:.85rem 1rem;background:#101924;border:1px solid var(--line);border-radius:12px;margin:.65rem 0}
+.rank-head,.rank-count,.backup-actions{display:flex;align-items:center;gap:.65rem;flex-wrap:wrap}
+.rank-head{justify-content:space-between;font-size:1.12rem}
+.rank-count,.step-info{display:block;color:#a9bdd2;font-size:.85rem;margin:.55rem 0;line-height:1.65}
+.rank-count b,.guide-summary li b{color:#85e2c4;margin-right:.7rem}
+.ranking summary{cursor:pointer;color:#9ed2ff}
+.guide-summary .finished{color:#93a5b5;text-decoration:line-through}
+.guide-summary .chain>div{display:flex;align-items:center;justify-content:space-between;width:100%;gap:.35rem}
+.guide-summary .chain small{flex-shrink:0}
+#backup-confirm{color:#ffb688}
+#recommend{color:#85e2c4;border-color:#346a63}
+.dialog-actions{flex-wrap:wrap}

@@ -90,10 +90,10 @@ function status(task) {
 function objectivesFor(task, map = selected) {
   return task.goals.filter(goal => map === 'all' || map === 'other' || !goal.maps.length || goal.maps.includes(map));
 }
-function requirements(task, map = selected) {
+function requirements(task, map = selected, fieldOnly=false) {
   const totals = {};
   for (const goal of objectivesFor(task, map)) {
-    if (goal.optional) continue;
+    if (goal.optional || (fieldOnly && goal.base)) continue;
     const done = Math.min(goal.count, state.counts[task.id]?.[goal.id] || 0);
     if (done >= goal.count) continue;
     for (const req of goal.requires) {
@@ -110,14 +110,14 @@ function requirements(task, map = selected) {
   }
   return Object.entries(totals).map(([key, count]) => ({key,count,have:state.stock[key]}));
 }
-function availability(task, map = selected) {
+function availability(task, map = selected, fieldOnly=false) {
   const current = status(task);
   if (current === 'handed_in') return 'done';
   if (current !== 'accepted') return current;
-  const needed=requirements(task,map);
+  const needed=requirements(task,map,fieldOnly);
   if(needed.some(req=>req.have!==undefined && req.have<req.count)) return 'blocked';
   if(needed.some(req=>req.have===undefined)) return 'verify';
-  if (objectivesFor(task,map).some(goal => !goal.known && !goal.optional && (state.counts[task.id]?.[goal.id] || 0) < goal.count)) return 'verify';
+  if (objectivesFor(task,map).some(goal => (!fieldOnly||!goal.base) && !goal.known && !goal.optional && (state.counts[task.id]?.[goal.id] || 0) < goal.count)) return 'verify';
   return 'ready';
 }
 function render() {
@@ -324,7 +324,7 @@ function renderMap(matches) {
   for(const [taskId,goalId,x,y,level] of window.TARKOV_MAPS.points[selected]||[]) {
     if(!shown.has(taskId) || (floor && level!==labFloor)) continue;
     const goal=byId.get(taskId).goals.find(g=>g.id===goalId);
-    if(!goal) continue;
+    if(!goal || (filter!=='all' && status(byId.get(taskId))==='accepted' && recordedCount(byId.get(taskId),goal)>=goal.count)) continue;
     const group=groups.find(g=>Math.hypot((g.x-x)*asset.ratio,g.y-y)<2.9);
     const point={taskId,goalId,goal};
     if(group) {
@@ -458,6 +458,39 @@ function setupMapCamera(ratio) {
   mapResizeObserver.observe(viewport);
   paint();
 }
+function mapWork(task,map){
+  const required=task.goals.filter(g=>!g.optional&&!g.base);
+  const specific=required.some(g=>g.maps.length);
+  return required.filter(g=>(specific?g.maps.includes(map):task.maps.includes(map)) &&
+    (recordedCount(task,g)??0)<g.count);
+}
+function nearby(map,x,y,level){
+  const asset=window.TARKOV_MAPS.assets[map];
+  const labels=asset?.floors?.[level]?.labels || asset?.labels || [];
+  let best, distance=12;
+  for(const [px,py,label] of labels){
+    const d=Math.hypot((px-x)*asset.ratio,py-y);
+    if(d<distance){best=callouts[map]?.[label]||label;distance=d;}
+  }
+  return best;
+}
+function stepGuide(task,goal){
+  const names=new Set();
+  for(const map of task.maps){
+    for(const [id,g,x,y,level] of window.TARKOV_MAPS.points[map]||[]){
+      if(id!==task.id||g!==goal.id)continue;
+      const place=nearby(map,x,y,level);
+      const floor=window.TARKOV_MAPS.assets[map]?.floors?.[level]?.name;
+      names.add([mapName(map),floor,place&&place+'附近'].filter(Boolean).join(' · '));
+    }
+  }
+  if(!names.size)for(const map of goal.maps)if(maps[map])names.add(mapName(map));
+  const done=recordedCount(task,goal);
+  const supplies=goal.requires.map(r=>stockName(r.item)+' × '+r.count+'（库存 '+(state.stock[r.item]??'待核对')+'）');
+  const info=[...names,...supplies].map(esc).join('、');
+  return '<li class="'+(done>=goal.count?'finished':'')+'">'+esc(goal.text)+(goal.optional?'（可选）':'')+
+    ' <b>'+(done??'–')+' / '+goal.count+'</b>'+(info?'<small class="step-info">'+info+'</small>':'')+'</li>';
+}
 const followups=new Map(tasks.map(task=>[task.id,[]]));
 for(const task of tasks) {
   for(const id of task.previous||[]) followups.get(id)?.push(task);
@@ -476,17 +509,22 @@ function showGuide(task) {
   const source='https://www.eftarkov.com/task/'+task.id;
   const before=(task.previous||[]).map(id=>byId.get(id)).filter(Boolean);
   const after=followups.get(task.id);
-  const chain=(title,list)=>list.length?'<div class="chain"><strong>'+title+'</strong>'+list.map(questButton).join('')+'</div>':'';
+  const condition=t=>{
+    const [from,to]=before.includes(t)?[t,task]:[task,t];
+    const values=to.conditions?.[from.id]||['complete'];
+    return values.map(v=>({complete:'交付',active:'进行中',failed:'失败'})[v]||'待核对').join('或');
+  };
+  const chain=(title,list)=>list.length?'<div class="chain"><strong>'+title+'</strong>'+list.map(t=>'<div>'+questButton(t)+' <small>'+labels[status(t)]+'<br>条件 · '+condition(t)+'</small></div>').join('')+'</div>':'';
   const places=task.maps.filter(key=>maps[key]);
-  const steps=task.goals.map(goal=>'<li>'+esc(goal.text)+(goal.count>1?' × '+goal.count:'')+
-    (goal.optional?'（可选）':'')+'</li>').join('');
+  const later=[...new Set(after.flatMap(t=>followups.get(t.id)))].filter(t=>t!==task&&!after.includes(t));
+  const steps=task.goals.map(goal=>stepGuide(task,goal)).join('');
   const keys=(task.keys||[]).map(k=>stockName(k.item));
   guideDialog.innerHTML='<div class="dialog-title"><h2 id="guide-title">'+esc(task.name)+'</h2><button type="button" data-back aria-label="关闭攻略">返回</button></div>'+'<section class="guide"><div class="guide-summary"><div class="sub">'+esc(merchantName(task))+
     ' · '+(task.xp??0).toLocaleString()+' 经验'+(task.level?' · 等级 '+task.level:'')+(task.kappa?' · 安全箱前置':'')+'</div>'+
     (task.guide?'<p>'+esc(task.guide)+'</p>':'')+
     (keys.length?'<p>相关钥匙 · '+esc(keys.join('、'))+'</p>':'')+
-    '<ol>'+steps+'</ol><div class="chain">'+(el('edit-form')?[]:places).map(key=>'<button data-locate="'+key+'" data-quest="'+task.id+'">'+esc(mapName(key))+'定位</button>').join('')+'</div>'+
-    chain('前置',before)+chain('后续',after)+'</div>'+
+    '<h3>目标与进度</h3><small class="sub">附近地标按直线距离估算，– 表示未记录。</small><ol>'+steps+'</ol><div class="chain">'+(el('edit-form')?[]:places).map(key=>'<button data-locate="'+key+'" data-quest="'+task.id+'">'+esc(mapName(key))+'定位</button>').join('')+'</div>'+
+    (before.length||after.length?'<h3>任务链</h3>'+chain('前置',before)+chain('后续',after)+(later.length?'<details><summary>再下一步 · '+later.length+' 项</summary>'+later.map(questButton).join(' ')+'</details>':'')+'<small class="sub">仅列已知关联，后续可能还有等级或其他条件。</small>':'')+'</div>'+
     '<div class="reader"><div class="pane-heading"><strong>中文百科</strong><button type="button" data-retry>重新加载</button><a target="_blank" rel="noopener noreferrer" href="'+source+'">单独打开 ↗</a></div>'+
     '<small class="sub">若百科空白，可重试或单独打开。任务步骤已在站内显示。</small><iframe title="中文任务攻略" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin" src="'+source+'"></iframe></div></section>';
   if(!guideDialog.open) guideDialog.showModal();
@@ -798,10 +836,11 @@ el('auto-refresh').onchange=event=>{
   },60000);
 };
 el('import').onclick=()=>{
-  openDialog('导入进度','<p>选择《逃离塔科夫》游戏目录里的 <strong>Logs</strong> 文件夹。浏览器只读取日志中的 PvE 任务事件。</p>'+
+  openDialog('导入与备份','<p>选择《逃离塔科夫》游戏目录里的 <strong>Logs</strong> 文件夹。浏览器只读取日志中的 PvE 任务事件。</p>'+
     '<div class="dialog-actions"><button type="button" data-pick="file">选择进度 JSON</button>'+
     '<button type="button" data-pick="log-folder">单次读取 Logs</button>'+
     (!localMode && canLinkLogs?'<button type="button" class="primary" data-pick="link-logs">连接 Logs 文件夹</button>':'')+'</div>');
+  mountBackup();
   for(const button of modal.querySelectorAll('[data-pick]')) button.onclick=()=>{
     modal.close();
     if(button.dataset.pick==='link-logs') sync({choose:true});

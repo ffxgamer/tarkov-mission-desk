@@ -41,6 +41,17 @@ TYPE_NAMES = {
     "extract": "满足撤离条件", "plantQuestItem": "放置任务物品",
 }
 # Descriptions and access requirements checked against the PvE catalogue and linked guides.
+FIELD_TIPS = {
+    "5a68665c86f774255929b4c7": "在森林按地图标记找医疗负责人的车。到车边后还要提取血样，确认取得样本再撤离，最后交给医生。",
+    "5ac346cf86f7741d63233a02": "去海岸线前准备 3 个信号干扰器。每处放一个，核对完成提示后再去下一处。已放过的点可在列表勾掉，清单会扣除对应数量。",
+    "5a68667486f7742607157d28": "先耗尽腿部耐力，看到疲劳状态后再开始计时。目标要求持续至少 8 分钟，注意观察状态有没有中断。",
+    "5a68669a86f774255929b4d4": "选工厂夜间时段，带 3 份火药。找到交货点后在同一位置逐份埋藏，确认数量达到 3/3 再离开。",
+    "5c0d4e61d09282029f53920e": "按下方五组地图规划，每组任选一张并以“幸存”状态撤离。每局结束核对对应组的进度，另外单独记录累计目标数量。",
+    "669fa3a3ad7f1eac2607ed48": "分两张图完成。先去工厂找工人取得血样，再去实验室二层 Sanitar 办公室藏样本。另需交付战局中找到的 LEDX，可单独准备。",
+    "5a68661a86f774500f48afb0": "海岸线有四辆救护车。想一局跑完就带齐 4 个 MS2000。两处标记靠得很近，离开前分别核对第一、第二辆的进度。",
+    "6179ad56c760af5ad2053587": "在灯塔按标记寻找线人的公文包。拾取后检查任务物品，带包撤离，回到商人界面完成交付。"
+}
+BASE_TYPES = {'giveQuestItem', 'traderLevel', 'dialogue', 'giveItem', 'buildWeapon', 'taskStatus', 'skill', 'sellItem', 'experience', 'traderStanding'}
 DETAILS = {
     "Background_Check": ("背景调查", "三层宿舍二楼 205 房的蓝夹克可找机械钥匙。去工地油罐车驾驶室取铜怀表，撤离交给俄商。", [
         ("工地油罐车驾驶室取铜怀表", "machinery", True),
@@ -120,6 +131,7 @@ def main():
         slug = wiki.rsplit("/", 1)[-1]
         name = slug.replace("_", " ") or task["id"]
         display, guide, curated = DETAILS.get(slug, (name, "", []))
+        guide = FIELD_TIPS.get(task["id"], guide)
         display = chinese.get(task["name"]) or display
         if task["id"] == "5ae448bf86f7744d733e55ee":
             display = "重振乌尔特拉商场"
@@ -143,6 +155,8 @@ def main():
             goals.append({"id": source["id"], "text": label, "count": count, "optional": source.get("optional", False),
                           "maps": goal_maps, "known": known,
                           "requires": [{"item": item, "count": 1 if reusable else count, "reusable": reusable}] if item else []})
+            if goal_type in BASE_TYPES:
+                goals[-1]["base"] = True
         if task.get("map") in map_by_id and map_by_id[task["map"]]:
             overall_maps.add(map_by_id[task["map"]])
         quest_id = task["id"]
@@ -158,8 +172,11 @@ def main():
                     keys.append({"map":place,"item":key})
         output.append({"id": quest_id, "keys":keys,"xp":task.get("experience") or 0,
                        "level":task.get("minPlayerLevel") or 0,"kappa":bool(task.get("kappaRequired")),
-                       "previous":[r["task"] for r in task.get("taskRequirements") or [] if "complete" in r.get("status",[])], "name": display, "en": name, "trader": TRADERS.get(task.get("trader"), ""),
+                       "previous":[r["task"] for r in task.get("taskRequirements") or []], "name": display, "en": name, "trader": TRADERS.get(task.get("trader"), ""),
                        "maps": sorted(overall_maps), "goals": goals, "wiki": wiki, "guide": guide})
+        conditions = {r["task"]:r["status"] for r in task.get("taskRequirements") or [] if r.get("status") != ["complete"]}
+        if conditions:
+            output[-1]["conditions"] = conditions
     data = {"tasks": output, "maps": {name: label for name,label in MAP_NAMES.items() if name not in HIDDEN_MAPS}, "items": GEAR}
     (ROOT / "dist" / "catalog.js").write_text("window.TARKOV = " + json.dumps(data, ensure_ascii=False, separators=(",", ":")) + ";\n", encoding="utf-8")
     print(f"Built {len(output)} public PvE tasks")
