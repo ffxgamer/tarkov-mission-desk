@@ -63,7 +63,7 @@ const modal = el('modal');
 const localMode = ['localhost','127.0.0.1'].includes(location.hostname);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 const textMatch = (value, query) => value.toLocaleLowerCase().includes(query.toLocaleLowerCase());
-const qty = value => Math.min(99999, Math.max(0, Math.trunc(Number(value) || 0)));
+const qty = value => Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.trunc(Number(value) || 0)));
 const mapName = map => maps[map] || '其他地图';
 const activeMap = task => selected === 'all' || task.maps.includes(selected) || (selected === 'other' && !task.maps.length);
 const stockName = key => items[key] || key;
@@ -93,13 +93,15 @@ function requirements(task, map = selected) {
       else totals[req.item] = (totals[req.item] || 0) + Math.max(0, req.count - done);
     }
   }
-  return Object.entries(totals).map(([key, count]) => ({key,count,have:state.stock[key] || 0}));
+  return Object.entries(totals).map(([key, count]) => ({key,count,have:state.stock[key]}));
 }
 function availability(task, map = selected) {
   const current = status(task);
   if (current === 'handed_in') return 'done';
   if (current !== 'accepted') return current;
-  if (requirements(task, map).some(req => req.have < req.count)) return 'blocked';
+  const needed=requirements(task,map);
+  if(needed.some(req=>req.have!==undefined && req.have<req.count)) return 'blocked';
+  if(needed.some(req=>req.have===undefined)) return 'verify';
   if (objectivesFor(task,map).some(goal => !goal.known && !goal.optional && (state.counts[task.id]?.[goal.id] || 0) < goal.count)) return 'verify';
   return 'ready';
 }
@@ -136,13 +138,24 @@ function card(task) {
   const comment=state.notes[task.id];
   return '<article class="card" id="task-'+task.id+'"><div class="card-head"><div><h2 tabindex="-1">'+esc(task.name)+'</h2><div class="sub">'+esc([merchantName(task),...task.maps.filter(map=>Object.hasOwn(maps,map)).map(mapName)].filter(Boolean).join(' · '))+'</div></div><span class="badge '+outcome+'">'+(labels[outcome]||'待核对')+'</span></div>'+
    (task.guide?'<p>'+esc(task.guide)+'</p>':'')+
-   '<span class="reqlist" data-supply>'+esc(supplyLabel(task))+'</span>'+
+   '<span class="reqlist" data-supply>'+supplyControls(task)+'</span>'+
    progress(task)+photos(task)+(comment?'<p class="note">'+esc(comment)+'</p>':'')+
    '<div class="card-actions"><button data-edit="'+task.id+'">进度与备注</button>'+links(task)+'</div></article>';
 }
-function supplyLabel(task) {
-  const reqs = status(task)==='accepted' ? requirements(task) : [];
-  return reqs.length ? '物资 '+reqs.map(r=>stockName(r.key)+' '+r.have+'/'+r.count).join(' · ') : '';
+function stockInput(key,value) {
+  return '<input type="number" inputmode="numeric" min="0" step="1" data-stock="'+esc(key)+
+    '" aria-label="'+esc(stockName(key))+'库存" placeholder="待核对" value="'+(value??'')+'">';
+}
+function setStock(target,input) {
+  const key=input.dataset.stock;
+  if(input.value==='') delete target[key];
+  else target[key]=qty(input.value);
+}
+function supplyControls(task) {
+  if(status(task)!=='accepted') return '';
+  return requirements(task).map(({key,have,count})=>
+    '<label class="supply-row"><span>'+esc(stockName(key))+'</span><span>'+
+    stockInput(key,have)+' / '+count+'</span></label>').join('');
 }
 function recordedCount(task,goal) {
   if (status(task)==='handed_in' && !goal.optional) return goal.count;
@@ -195,7 +208,7 @@ function updateGoal(input) {
   const result=availability(task);
   badge.className='badge '+result;
   badge.textContent=labels[result]||'待核对';
-  card.querySelector('[data-supply]').textContent=supplyLabel(task);
+  card.querySelector('[data-supply]').innerHTML=supplyControls(task);
   updateStats(tasks.filter(activeMap));
   if(mapView) renderMap(visibleTasks);
 }
@@ -357,13 +370,18 @@ function edit(task) {
   };
 }
 function inventory() {
-  const relevant = new Set(tasks.filter(t=>status(t)==='accepted').flatMap(t=>t.goals.flatMap(g=>g.requires.map(r=>r.item))));
+  const relevant = new Set(tasks.filter(t=>status(t)==='accepted').filter(activeMap).flatMap(t=>requirements(t).map(r=>r.key)));
   const sorted=Object.keys(items).sort((a,b)=>Number(relevant.has(b))-Number(relevant.has(a))||stockName(a).localeCompare(stockName(b),'zh'));
-  open('钥匙与道具','<p class="sub">填写你手头的数量。列表优先显示已接任务所需物资。</p><label class="form-field">日志统计起点（请按实际转生日调整）<input type="date" id="since" value="'+esc(state.since)+'"></label><label class="form-field">搜索物资<input type="search" id="item-search" placeholder="钥匙、MS2000、摄像机"></label><form id="stock-form"><div id="stock-list" class="catalog-results"></div><div class="dialog-actions"><button type="button" data-close>取消</button><button class="primary">保存</button></div></form>');
+  open('钥匙与道具','<p class="sub">留空表示待核对，填 0 表示确认没有。优先列出所选地图未完成目标所需的物资。</p><label class="form-field">日志统计起点（请按实际转生日调整）<input type="date" id="since" value="'+esc(state.since)+'"></label><label class="form-field">搜索物资<input type="search" id="item-search" placeholder="钥匙、MS2000、摄像机"></label><form id="stock-form"><div id="stock-list" class="catalog-results"></div><div class="dialog-actions"><button type="button" data-close>取消</button><button class="primary">保存</button></div></form>');
   const draft={...state.stock};
-  const draw=()=>{const query=el('item-search').value.trim();el('stock-list').innerHTML=sorted.filter(key=>textMatch(stockName(key),query)).slice(0,80).map(key=>'<label class="stock-row"><span>'+esc(stockName(key))+(relevant.has(key)?'<small>待办任务所需</small>':'')+'</span><input type="number" data-stock="'+esc(key)+'" min="0" max="99999" value="'+(draft[key]||0)+'"></label>').join('') || '<p>没有找到该道具。</p>';};
+  const draw=()=>{
+    const query=el('item-search').value.trim();
+    el('stock-list').innerHTML=sorted.filter(key=>textMatch(stockName(key),query)).map(key=>
+      '<label class="stock-row"><span>'+esc(stockName(key))+(relevant.has(key)?'<small>待办任务所需</small>':'')+
+      '</span>'+stockInput(key,draft[key])+'</label>').join('') || '<p>没有找到该道具。</p>';
+  };
   el('item-search').oninput=draw;
-  el('stock-list').oninput=event=>{if(event.target.dataset.stock)draft[event.target.dataset.stock]=qty(event.target.value);};
+  el('stock-list').oninput=event=>{if(event.target.dataset.stock)setStock(draft,event.target);};
   el('stock-form').onsubmit=event=>{event.preventDefault();state.stock=draft;state.since=el('since').value;save();modal.close();render();};
   draw();
 }
@@ -535,7 +553,17 @@ el('tasks').onclick=event=>{
   const photo=event.target.closest('[data-image]');
   if(photo) open(photo.dataset.caption,'<figure class="lightbox"><img src="'+esc(photo.dataset.image)+'" alt="'+esc(photo.dataset.caption)+'" referrerpolicy="no-referrer"><figcaption><a href="'+esc(photo.dataset.credit)+'" target="_blank" rel="noopener noreferrer">查看图片来源</a></figcaption></figure>');
 };
-el('tasks').onchange=event=>{if(event.target.matches('input[data-goal]')) updateGoal(event.target);};
+el('tasks').onchange=event=>{
+  const input=event.target;
+  if(input.matches('input[data-goal]')) {
+    updateGoal(input);
+    if(['ready','verify','blocked'].includes(filter)) render();
+  } else if(input.matches('input[data-stock]')) {
+    setStock(state.stock,input);
+    save();
+    render();
+  }
+};
 el('map-view').onclick=()=>{
   mapView=!mapView;
   if(mapView && (selected==='all'||selected==='other')) selected='customs';
@@ -578,7 +606,7 @@ el('sync').onclick=()=>sync();
 el('auto-refresh').onchange=event=>{
   if(!event.target.checked){stopAutoRefresh();return;}
   autoRefreshTimer=setInterval(()=>{
-    if(document.hidden || modal.open || el('sync').disabled || document.activeElement?.matches('[data-goal]')) return;
+    if(document.hidden || modal.open || el('sync').disabled || document.activeElement?.matches('[data-goal],[data-stock]')) return;
     sync({automatic:true});
   },60000);
 };
