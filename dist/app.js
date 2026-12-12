@@ -49,7 +49,8 @@ let autoRefreshTimer;
 const canLinkLogs=typeof window.showDirectoryPicker==='function';
 const initialMap = new URLSearchParams(location.hash.slice(1)).get('map');
 let selected = Object.hasOwn(maps,initialMap) ? initialMap : 'customs';
-let filter = 'open';
+let filter = tasks.some(task=>status(task)==='accepted') ? 'open' : 'all';
+if(!initialMap && filter==='all') selected='all';
 let mapView = selected === initialMap;
 const camera = { zoom:1, x:0, y:0 };
 let mapResizeObserver;
@@ -65,7 +66,7 @@ const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp
 const textMatch = (value, query) => value.toLocaleLowerCase().includes(query.toLocaleLowerCase());
 const qty = value => Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.trunc(Number(value) || 0)));
 const mapName = map => maps[map] || '其他地图';
-const activeMap = task => selected === 'all' || task.maps.includes(selected) || (selected === 'other' && !task.maps.length);
+const activeMap = task => selected === 'all' || task.maps.includes(selected) || (selected === 'other' && !task.maps.some(key=>Object.hasOwn(maps,key)));
 const stockName = key => items[key] || key;
 const SAVE_ERROR = '浏览器无法保存本地数据，请检查存储权限。';
 function save() {
@@ -107,9 +108,16 @@ function availability(task, map = selected) {
 }
 function render() {
   const active = tasks.filter(task => status(task) === 'accepted');
+  const catalogMode=filter==='all'||filter==='unknown';
+  el('filter').value=filter;
+  el('catalog').textContent='全部任务 · '+tasks.length;
+  el('my-tasks').textContent='我的待办 · '+active.length;
+  el('catalog').setAttribute('aria-pressed',String(catalogMode));
+  el('my-tasks').setAttribute('aria-pressed',String(filter==='open'));
+  const candidates=filter==='all'?tasks:filter==='unknown'?tasks.filter(t=>status(t)==='unknown'):active;
   const availableMaps = ['all', ...Object.keys(maps), 'other'];
   el('maps').innerHTML = availableMaps.map(map => {
-    const count = active.filter(task => map === 'all' || task.maps.includes(map) || (map === 'other' && !task.maps.length)).length;
+    const count = candidates.filter(task => map === 'all' || task.maps.includes(map) || (map === 'other' && !task.maps.some(key=>Object.hasOwn(maps,key)))).length;
     return '<button data-map="'+esc(map)+'" class="'+(map===selected?'active':'')+'" aria-pressed="'+(map===selected)+'">'+esc(map==='all'?'全部地图':map==='other'?'商人交付 / 其他':mapName(map))+'<span>'+count+'</span></button>';
   }).join('');
   const pool = tasks.filter(activeMap);
@@ -136,11 +144,12 @@ function updateStats(pool) {
 function card(task) {
   const outcome=availability(task);
   const comment=state.notes[task.id];
+  const track=outcome==='unknown'?'<button data-start="'+task.id+'">加入待办</button>':'';
   return '<article class="card" id="task-'+task.id+'"><div class="card-head"><div><h2 tabindex="-1">'+esc(task.name)+'</h2><div class="sub">'+esc([merchantName(task),...task.maps.filter(map=>Object.hasOwn(maps,map)).map(mapName)].filter(Boolean).join(' · '))+'</div></div><span class="badge '+outcome+'">'+(labels[outcome]||'待核对')+'</span></div>'+
    (task.guide?'<p>'+esc(task.guide)+'</p>':'')+
    '<span class="reqlist" data-supply>'+supplyControls(task)+'</span>'+
    progress(task)+photos(task)+(comment?'<p class="note">'+esc(comment)+'</p>':'')+
-   '<div class="card-actions"><button data-edit="'+task.id+'">进度与备注</button>'+links(task)+'</div></article>';
+   '<div class="card-actions">'+track+'<button data-edit="'+task.id+'">进度与备注</button>'+links(task)+'</div></article>';
 }
 function stockInput(key,value) {
   return '<input type="number" inputmode="numeric" min="0" step="1" data-stock="'+esc(key)+
@@ -234,7 +243,44 @@ let selectedTaskIds=[];
 function renderTaskPane() {
   const picked=mapView && selectedTaskIds.length;
   const tasksToShow=picked ? visibleTasks.filter(task=>selectedTaskIds.includes(task.id)) : visibleTasks;
-  el('tasks').innerHTML=tasksToShow.length ? tasksToShow.map(card).join('') : '<div class="empty">没有符合条件的任务。</div>';
+  const compact=!picked && (filter==='all'||filter==='unknown');
+  const expanded=compact ? [...el('tasks').querySelectorAll('details[open]')].map(row=>row.dataset.id) : [];
+  el('tasks').innerHTML=tasksToShow.length ? tasksToShow.map(compact?catalogRow:card).join('') :
+    '<div class="empty">没有符合条件的任务。'+(filter!=='all'?'<button data-browse>查看全部任务</button>':'')+'</div>';
+  for(const id of expanded) {
+    const row=el('tasks').querySelector('details[data-id="'+id+'"]');
+    if(row) row.open=true;
+  }
+}
+function catalogRow(task) {
+  const places=task.maps.filter(map=>Object.hasOwn(maps,map)).map(mapName);
+  const description=[merchantName(task),places.length>4?'多图':places.join('、')].filter(Boolean).join(' · ');
+  const outcome=availability(task);
+  return '<details class="catalog-row" data-id="'+task.id+'"><summary><span>'+esc(task.name)+
+    '<small>'+esc(description)+'</small></span><span class="badge '+outcome+'">'+esc(labels[outcome])+'</span></summary></details>';
+}
+el('tasks').addEventListener('toggle',event=>{
+  const row=event.target;
+  if(row.matches('.catalog-row') && row.open && !row.querySelector('article')) {
+    row.insertAdjacentHTML('beforeend',card(byId.get(row.dataset.id)));
+  }
+},true);
+function switchTasks(next) {
+  filter=next;
+  selectedPin=null;
+  el('search').value='';
+  if(!mapView) selected='all';
+  render();
+  el('tasks').parentElement.scrollTop=0;
+}
+el('catalog').onclick=()=>switchTasks('all');
+el('my-tasks').onclick=()=>switchTasks('open');
+function trackTask(id) {
+  if(status(byId.get(id))!=='unknown') return;
+  state.manual[id]={status:'accepted',at:Date.now()};
+  save();
+  render();
+  el('sync-info').textContent='已加入待办 · '+byId.get(id).name;
 }
 function renderMap(matches) {
   const panel=el('map-panel'), detail=el('map-detail');
@@ -548,6 +594,9 @@ el('search').oninput=render;
 el('inventory').onclick=inventory;
 el('add').onclick=add;
 el('tasks').onclick=event=>{
+  if(event.target.closest('[data-browse]')) return switchTasks('all');
+  const start=event.target.closest('[data-start]');
+  if(start) return trackTask(start.dataset.start);
   const button=event.target.closest('[data-edit]');
   if(button) edit(byId.get(button.dataset.edit));
   const photo=event.target.closest('[data-image]');
@@ -636,6 +685,7 @@ el('clear-progress').onclick=()=>{
     refreshControls();
     if(!localMode && canLinkLogs) directoryStore('delete').catch(()=>{});
     state=next;
+    filter='all';
     selectedPin=null;
     modal.close();
     render();
