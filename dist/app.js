@@ -29,21 +29,28 @@ let progressRevision = 0;
 let logDirectory;
 let useCallouts=true;
 const callouts={
-  'interchange':{'家居建材超市':'绿超','家具大卖场':'蓝超','高尚超市':'红超','发电站':'电站'},
-  'streets-of-tarkov':{'雷克索斯车行':'4S店','和谐公寓':'康科迪亚','红衣主教公寓':'红衣主教','松林酒店':'松林','废弃工厂':'废厂'},
-  customs:{'红仓':'大红仓','宿舍区':'宿舍','新加油站':'新油站','老加油站':'老油站','堡垒':'大堡垒'},
-  shoreline:{'疗养院':'养老院','西楼':'西翼','东楼':'东翼','别墅区':'双别墅'},
-  woods:{'伐木场':'大锯木厂','旧伐木场':'老锯木厂','军事营地':'医疗营地','拾荒者村庄':'小镇','雇佣兵营地':'美军营地'},
-  reserve:{'圆顶雷达站':'大白球','黑马楼':'黑马','白马楼':'白马','白兵楼':'白兵','白象楼':'白象','黑象楼':'黑象'},
-  lighthouse:{'水处理厂':'水厂','一号厂房':'一号楼','二号厂房':'二号楼','三号厂房':'三号楼','灯塔岛':'灯塔小岛'},
-  factory:{'办公楼':'办公室','医疗帐篷':'医疗帐','可踹门房间':'踹门房'},
-  'ground-zero':{'泰拉集团大楼':'泰拉楼','帝国大厦':'帝国楼','中谷大楼':'中谷楼'}
+  'interchange':{'家居建材超市':'绿超','家具大卖场':'蓝超','高尚超市':'红超','发电站':'电站','基巴店':'大枪店','螳螂医疗店':'螳螂店','一楼电器店':'一楼电器','二楼电器店':'二楼电器'},
+  'streets-of-tarkov':{'雷克索斯车行':'4S店','和谐公寓':'康科迪亚','红衣主教公寓':'红衣主教','松林酒店':'松林','废弃工厂':'废厂','工地':'建筑工地','白鲸餐厅':'白鲸','兽医诊所':'兽医店','克里莫夫商场':'大商场'},
+  customs:{'红仓':'大红仓','宿舍区':'宿舍','新加油站':'新油站','老加油站':'老油站','堡垒':'新烂尾楼·堡垒','旧工地':'老烂尾楼','骨架楼':'骨架楼','毒品屋':'毒品房','公交站':'公交总站'},
+  shoreline:{'疗养院':'养老院','西楼':'西翼','东楼':'东翼','别墅区':'双别墅','拾荒者岛':'小岛','拾荒者农场':'农场','行政楼':'中楼'},
+  woods:{'伐木场':'大锯木厂','旧伐木场':'老锯木厂','军事营地':'医疗营地','拾荒者村庄':'小镇','雇佣兵营地':'美军营地','猎人营地':'猎人小屋','坠机点':'飞机残骸'},
+  reserve:{'圆顶雷达站':'大白球','黑马楼':'黑马','白马楼':'白马','白兵楼':'白兵','白象楼':'白象','黑象楼':'黑象','白王楼':'白王','黑兵楼':'黑兵','白车楼':'白车','列车库区':'K房'},
+  lighthouse:{'水处理厂':'水厂','一号厂房':'一号楼','二号厂房':'二号楼','三号厂房':'三号楼','灯塔岛':'灯塔小岛','大别墅':'大木屋','网球场':'球场'},
+  factory:{'办公楼':'办公室','医疗帐篷':'医疗帐','可踹门房间':'踹门房','玻璃走廊':'玻璃长廊','叉车区':'叉车','更衣室':'澡堂'},
+  'ground-zero':{'泰拉集团大楼':'泰拉楼','帝国大厦':'帝国楼','中谷大楼':'中谷楼','汽车展厅':'汽车展厅·4S店','加加林酒店':'加加林'}
 };
-function landmark([x,y,label]) {
-  if(useCallouts && selected==='interchange' && label.startsWith('车库')) return '';
-  if(useCallouts && selected==='reserve' && label==='白后楼') return '';
+function landmark([x,y,label],index) {
   const alias=useCallouts && callouts[selected]?.[label];
-  return '<span class="landmark'+(alias?' callout':'')+'" style="left:'+x+'%;top:'+y+'%" title="'+esc(label)+'">'+esc(alias||label)+'</span>';
+  return '<span class="landmark'+(alias?' callout':'')+'" data-place="'+index+'" style="left:'+x+'%;top:'+y+'%" title="'+esc(label)+'">'+esc(alias||label)+'</span>';
+}
+function placePicker(labels) {
+  const options=labels.map(([, ,label],index)=>{
+    const alias=callouts[selected]?.[label];
+    const name=alias && !alias.includes(label)?alias+'（'+label+'）':alias||label;
+    return {name,index};
+  }).sort((a,b)=>a.name.localeCompare(b.name,'zh'));
+  return '<select id="find-place" aria-label="查找地图地点"><option value="">找地点</option>'+
+    options.map(({name,index})=>'<option value="'+index+'">'+esc(name)+'</option>').join('')+'</select>';
 }
 let autoRefreshTimer;
 const canLinkLogs=typeof window.showDirectoryPicker==='function';
@@ -333,7 +340,7 @@ function renderMap(matches) {
     detail.hidden=false;
     detail.innerHTML='<div class="pane-heading"><strong>'+esc(mapName(selected))+'任务</strong><small>'+matches.length+' 项</small></div>';
   }
-  panel.innerHTML='<section class="map-box" aria-label="'+esc(mapName(selected))+'的任务地图"><header class="map-heading"><div><strong>'+esc(mapName(selected))+'任务地图</strong><p class="sub">'+placed.size+' / '+matches.length+' 项有'+(floor?'本层':'')+'坐标 · 滚轮缩放，按住拖动</p></div><div class="map-zoom">'+floorPicker+(callouts[selected]?'<label class="exit-toggle"><input type="checkbox" id="callouts" '+(useCallouts?'checked':'')+'> 俗称</label>':'')+'<label class="exit-toggle"><input type="checkbox" id="show-exits" '+(showExits?'checked':'')+'> PMC 撤离点</label><button data-zoom="-0.5" aria-label="缩小地图">−</button><button data-reset-map aria-label="适合窗口">适合窗口</button><button data-zoom="0.5" aria-label="放大地图">＋</button></div></header>'+
+  panel.innerHTML='<section class="map-box" aria-label="'+esc(mapName(selected))+'的任务地图"><header class="map-heading"><div><strong>'+esc(mapName(selected))+'任务地图</strong><p class="sub">'+placed.size+' / '+matches.length+' 项有'+(floor?'本层':'')+'坐标 · 滚轮缩放，按住拖动</p></div><div class="map-zoom">'+placePicker(artwork.labels)+floorPicker+(callouts[selected]?'<label class="exit-toggle"><input type="checkbox" id="callouts" '+(useCallouts?'checked':'')+'> 俗称</label>':'')+'<label class="exit-toggle"><input type="checkbox" id="show-exits" '+(showExits?'checked':'')+'> PMC 撤离点</label><button data-zoom="-0.5" aria-label="缩小地图">−</button><button data-reset-map aria-label="适合窗口">适合窗口</button><button data-zoom="0.5" aria-label="放大地图">＋</button></div></header>'+
     '<div class="map-viewport" tabindex="0" aria-label="缩放移动地图"><div class="mission-map" style="--ratio:'+asset.ratio+'"><img class="basemap" draggable="false" alt="'+esc(mapName(selected))+'平面图" src="'+esc(artwork.src)+'">'+
     artwork.labels.map(landmark).join('')+markers+exitMarkers+'</div></div>'+
     '<p class="sub map-credit">无精确坐标的任务仍可在任务区查看。底图 <a href="https://github.com/the-hideout/tarkov-dev-svg-maps" target="_blank" rel="noopener">'+esc(asset.author)+' 绘制</a>（<a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" target="_blank" rel="noopener">署名—非商业性使用—相同方式共享 4.0</a>）</p></section>';
@@ -342,6 +349,8 @@ function renderMap(matches) {
 function setupMapCamera(ratio) {
   const viewport=el('map-panel').querySelector('.map-viewport');
   const canvas=viewport.querySelector('.mission-map');
+  const places=[...canvas.querySelectorAll('.landmark')];
+  const picker=el('find-place');
   function paint() {
     const width=Math.min(viewport.clientWidth, viewport.clientHeight*ratio);
     const height=width/ratio;
@@ -353,6 +362,14 @@ function setupMapCamera(ratio) {
     canvas.style.height=height+'px';
     canvas.style.transform='translate(-50%,-50%) translate('+camera.x+'px,'+camera.y+'px) scale('+camera.zoom+')';
     canvas.style.setProperty('--marker-scale',1/camera.zoom);
+    const used=[];
+    for(const place of places) {
+      const x=place.offsetLeft*camera.zoom, y=place.offsetTop*camera.zoom;
+      const w=place.offsetWidth/2+3, h=place.offsetHeight/2+2;
+      const overlaps=used.some(box=>Math.abs(box.x-x)<w+box.w && Math.abs(box.y-y)<h+box.h);
+      place.style.visibility=overlaps?'hidden':'visible';
+      if(!overlaps) used.push({x,y,w,h});
+    }
   }
   function zoom(next,x=0,y=0) {
     const value=Math.max(1,Math.min(6,next));
@@ -387,7 +404,24 @@ function setupMapCamera(ratio) {
     else if(['+','=','-'].includes(event.key)){event.preventDefault();zoom(camera.zoom+(event.key==='-'?-.5:.5));}
   };
   const box=viewport.closest('.map-box');
-  box.querySelector('[data-reset-map]').onclick=()=>{resetCamera();paint();};
+  // Keep the selected place and common callouts readable at overview scale.
+  function prioritize() {
+    const priority=place=>place.dataset.place===picker.value?3:place.textContent.includes('烂尾楼')?2:Number(place.classList.contains('callout'));
+    places.sort((a,b)=>priority(b)-priority(a));
+    for(const place of places) place.classList.toggle('located',place.dataset.place===picker.value);
+  }
+  prioritize();
+  picker.onchange=()=>{
+    prioritize();
+    const place=places.find(item=>item.dataset.place===picker.value);
+    if(place) {
+      camera.zoom=Math.max(3,camera.zoom);
+      camera.x=(canvas.offsetWidth/2-place.offsetLeft)*camera.zoom;
+      camera.y=(canvas.offsetHeight/2-place.offsetTop)*camera.zoom;
+    } else resetCamera();
+    paint();
+  };
+  box.querySelector('[data-reset-map]').onclick=()=>{picker.value='';prioritize();resetCamera();paint();};
   for(const button of box.querySelectorAll('[data-zoom]')) button.onclick=()=>zoom(camera.zoom+Number(button.dataset.zoom));
   mapResizeObserver=new ResizeObserver(paint);
   mapResizeObserver.observe(viewport);
