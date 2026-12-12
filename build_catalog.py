@@ -62,7 +62,7 @@ DETAILS = {
     "Humanitarian_Supplies": ("人道主义物资", "标记疗养院北侧球场旁和南部沿海起重机工地的 联合国卡车。另交 5 份单兵口粮。", [
         ("标记第一辆 联合国卡车", MARKER, False), ("找到第一辆 联合国卡车", None, False),
         ("标记第二辆 联合国卡车", MARKER, False), ("找到第二辆 联合国卡车", None, False),
-        ("取得单兵口粮", MRE, True), ("交付单兵口粮", MRE, True)]),
+        ("取得单兵口粮", None, False), ("交付单兵口粮", MRE, False)]),
     "Health_Care_Privacy_-_Part_2": ("医疗隐私 · 第 2 部分", "疗养院西楼三层 306 拿 0060 文件，带出后交给医生。", [
         ("在西楼 306 取 0060 文件", "west306", True), ("撤离后交文件给医生", None, False)]),
     "Chemistry_Closet": ("化学密室（Chemistry Closet）", "去疗养院东楼一层 110 室开门并进入。", [
