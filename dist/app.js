@@ -27,6 +27,24 @@ function load() {
 let state = load();
 let progressRevision = 0;
 let logDirectory;
+let useCallouts=true;
+const callouts={
+  'interchange':{'家居建材超市':'绿超','家具大卖场':'蓝超','高尚超市':'红超','发电站':'电站'},
+  'streets-of-tarkov':{'雷克索斯车行':'4S店','和谐公寓':'康科迪亚','红衣主教公寓':'红衣主教','松林酒店':'松林','废弃工厂':'废厂'},
+  customs:{'红仓':'大红仓','宿舍区':'宿舍','新加油站':'新油站','老加油站':'老油站','堡垒':'大堡垒'},
+  shoreline:{'疗养院':'养老院','西楼':'西翼','东楼':'东翼','别墅区':'双别墅'},
+  woods:{'伐木场':'大锯木厂','旧伐木场':'老锯木厂','军事营地':'医疗营地','拾荒者村庄':'小镇','雇佣兵营地':'美军营地'},
+  reserve:{'圆顶雷达站':'大白球','黑马楼':'黑马','白马楼':'白马','白兵楼':'白兵','白象楼':'白象','黑象楼':'黑象'},
+  lighthouse:{'水处理厂':'水厂','一号厂房':'一号楼','二号厂房':'二号楼','三号厂房':'三号楼','灯塔岛':'灯塔小岛'},
+  factory:{'办公楼':'办公室','医疗帐篷':'医疗帐','可踹门房间':'踹门房'},
+  'ground-zero':{'泰拉集团大楼':'泰拉楼','帝国大厦':'帝国楼','中谷大楼':'中谷楼'}
+};
+function landmark([x,y,label]) {
+  if(useCallouts && selected==='interchange' && label.startsWith('车库')) return '';
+  if(useCallouts && selected==='reserve' && label==='白后楼') return '';
+  const alias=useCallouts && callouts[selected]?.[label];
+  return '<span class="landmark'+(alias?' callout':'')+'" style="left:'+x+'%;top:'+y+'%" title="'+esc(label)+'">'+esc(alias||label)+'</span>';
+}
 let autoRefreshTimer;
 const canLinkLogs=typeof window.showDirectoryPicker==='function';
 const initialMap = new URLSearchParams(location.hash.slice(1)).get('map');
@@ -256,9 +274,9 @@ function renderMap(matches) {
     detail.hidden=false;
     detail.innerHTML='<div class="pane-heading"><strong>'+esc(mapName(selected))+'任务</strong><small>'+matches.length+' 项</small></div>';
   }
-  panel.innerHTML='<section class="map-box" aria-label="'+esc(mapName(selected))+'的任务地图"><header class="map-heading"><div><strong>'+esc(mapName(selected))+'任务地图</strong><p class="sub">'+placed.size+' / '+matches.length+' 项有'+(floor?'本层':'')+'坐标 · 滚轮缩放，按住拖动</p></div><div class="map-zoom">'+floorPicker+'<label class="exit-toggle"><input type="checkbox" id="show-exits" '+(showExits?'checked':'')+'> PMC 撤离点</label><button data-zoom="-0.5" aria-label="缩小地图">−</button><button data-reset-map aria-label="适合窗口">适合窗口</button><button data-zoom="0.5" aria-label="放大地图">＋</button></div></header>'+
+  panel.innerHTML='<section class="map-box" aria-label="'+esc(mapName(selected))+'的任务地图"><header class="map-heading"><div><strong>'+esc(mapName(selected))+'任务地图</strong><p class="sub">'+placed.size+' / '+matches.length+' 项有'+(floor?'本层':'')+'坐标 · 滚轮缩放，按住拖动</p></div><div class="map-zoom">'+floorPicker+(callouts[selected]?'<label class="exit-toggle"><input type="checkbox" id="callouts" '+(useCallouts?'checked':'')+'> 俗称</label>':'')+'<label class="exit-toggle"><input type="checkbox" id="show-exits" '+(showExits?'checked':'')+'> PMC 撤离点</label><button data-zoom="-0.5" aria-label="缩小地图">−</button><button data-reset-map aria-label="适合窗口">适合窗口</button><button data-zoom="0.5" aria-label="放大地图">＋</button></div></header>'+
     '<div class="map-viewport" tabindex="0" aria-label="缩放移动地图"><div class="mission-map" style="--ratio:'+asset.ratio+'"><img class="basemap" draggable="false" alt="'+esc(mapName(selected))+'平面图" src="'+esc(artwork.src)+'">'+
-    artwork.labels.map(([x,y,label])=>'<span class="landmark" style="left:'+x+'%;top:'+y+'%">'+esc(label)+'</span>').join('')+markers+exitMarkers+'</div></div>'+
+    artwork.labels.map(landmark).join('')+markers+exitMarkers+'</div></div>'+
     '<p class="sub map-credit">无精确坐标的任务仍可在任务区查看。底图 <a href="https://github.com/the-hideout/tarkov-dev-svg-maps" target="_blank" rel="noopener">'+esc(asset.author)+' 绘制</a>（<a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" target="_blank" rel="noopener">署名—非商业性使用—相同方式共享 4.0</a>）</p></section>';
   setupMapCamera(asset.ratio);
 }
@@ -397,16 +415,50 @@ function stopAutoRefresh() {
   clearInterval(autoRefreshTimer);
   el('auto-refresh').checked=false;
 }
+// Directory handles can be cloned into IndexedDB. Permission is checked on each visit.
+async function directoryStore(action, handle) {
+  const db=await new Promise((resolve,reject)=>{
+    const request=indexedDB.open('tarkov-mission-desk',1);
+    request.onupgradeneeded=()=>request.result.createObjectStore('folders');
+    request.onerror=()=>reject(request.error);
+    request.onsuccess=()=>resolve(request.result);
+  });
+  try {
+    return await new Promise((resolve,reject)=>{
+      const transaction=db.transaction('folders',action==='get'?'readonly':'readwrite');
+      const folders=transaction.objectStore('folders');
+      const request=action==='put'?folders.put(handle,'logs'):folders[action]('logs');
+      transaction.oncomplete=()=>resolve(request.result);
+      transaction.onabort=()=>reject(transaction.error);
+    });
+  } finally { db.close(); }
+}
+async function restoreDirectory() {
+  const revision=progressRevision;
+  try {
+    const directory=await directoryStore('get');
+    if(!directory || revision!==progressRevision) return;
+    const permission=await directory.queryPermission({mode:'read'});
+    if(revision!==progressRevision) return;
+    logDirectory=directory;
+    if(permission==='granted') await sync({automatic:true});
+    else el('sync-info').textContent='已记住 Logs 目录，点击「刷新日志」恢复读取权限。';
+  } catch {
+    el('sync-info').textContent='浏览器无法恢复日志目录，请点击「刷新日志」重新连接。';
+  }
+}
 function refreshControls() {
   el('auto-refresh-option').hidden=!(localMode || logDirectory);
 }
 async function sync({choose=false,automatic=false}={}) {
+  if(automatic && !localMode && !logDirectory) return;
   if(!localMode && !canLinkLogs) {el('log-folder').click();return;}
   const revision=++progressRevision;
   el('sync').disabled=true;
   el('sync-info').textContent='正在扫描本机 PvE 日志…';
   try {
     let report;
+    let rememberFailed=false;
     if(localMode) {
       const response=await fetch('/api/events',{cache:'no-store'});
       if(!response.ok) throw Error('暂时无法读取本机日志，可重试或导入进度。');
@@ -415,13 +467,28 @@ async function sync({choose=false,automatic=false}={}) {
       const directory=choose || !logDirectory
         ? await window.showDirectoryPicker({id:'tarkov-pve-logs',mode:'read'})
         : logDirectory;
+      if(directory===logDirectory) {
+        const access=automatic ? await directory.queryPermission({mode:'read'})
+          : await directory.requestPermission({mode:'read'});
+        if(access!=='granted') {
+          stopAutoRefresh();
+          el('sync-info').textContent='点击「刷新日志」授权读取，或通过「导入进度」更换目录。';
+          return;
+        }
+      }
       report=await tarkovLogImport.fromDirectory(directory);
+      if(revision!==progressRevision) return;
+      if(directory!==logDirectory) {
+        try { await directoryStore('put',directory); }
+        catch { rememberFailed=true; }
+      }
       if(revision!==progressRevision) return;
       logDirectory=directory;
       refreshControls();
     }
     if(revision!==progressRevision) return;
-    acceptReport(report,{resumeLocal:localMode});
+    acceptReport(report,{resumeLocal:true});
+    if(rememberFailed) el('sync-info').textContent+=' · 当前浏览器仅能在本次打开期间记住目录';
   } catch(error) {
     if(revision!==progressRevision) return;
     if(automatic) stopAutoRefresh();
@@ -488,6 +555,11 @@ el('map-detail').onclick=event=>{
   selectedPin=null;renderMap(visibleTasks);renderTaskPane();
 };
 el('map-panel').onchange=event=>{
+  if(event.target.id==='callouts') {
+    useCallouts=event.target.checked;
+    renderMap(visibleTasks);
+    return;
+  }
   if(event.target.id==='map-floor') {
     labFloor=event.target.value;selectedPin=null;renderMap(visibleTasks);renderTaskPane();el('map-floor')?.focus();
     return;
@@ -534,6 +606,7 @@ el('clear-progress').onclick=()=>{
     stopAutoRefresh();
     logDirectory=undefined;
     refreshControls();
+    if(!localMode && canLinkLogs) directoryStore('delete').catch(()=>{});
     state=next;
     selectedPin=null;
     modal.close();
@@ -562,3 +635,4 @@ refreshControls();
 render();
 if(localMode && state.autoSync) sync();
 else el('sync-info').textContent=state.autoSync || Object.keys(state.events).length ? importHint : clearedHint;
+if(!localMode && state.autoSync && canLinkLogs) restoreDirectory();
