@@ -17,7 +17,24 @@ const questPhotos = {
   ],
 };
 const byId = new Map(tasks.map(task => [task.id, task]));
-const storageKey = 'tarkov-pve-mission-desk-v1';
+const originalKey='tarkov-pve-mission-desk-v1';
+const profileKey=originalKey+'-profiles';
+function readProfiles(){
+  try{
+    const saved=JSON.parse(localStorage.getItem(profileKey));
+    if(saved?.list?.some(p=>p.id===saved.active)) return saved;
+  }catch{}
+  return {active:'original',list:[{id:'original',name:'初始档案'}]};
+}
+function keyFor(id){return id==='original'?originalKey:originalKey+'-save-'+id;}
+const profiles=readProfiles();
+const storageKey=keyFor(profiles.active);
+const historical=profiles.active!==profiles.list.at(-1).id;
+const currentProfile=profiles.list.find(p=>p.id===profiles.active);
+const timerKey=storageKey+'-timer';
+function timerWanted(){
+  try{return localStorage.getItem(timerKey)==='on';}catch{return false;}
+}
 const labels = {accepted:'已接取候选', handed_in:'已交付', failed:'已失败', ready:'可推进', blocked:'缺少物资', verify:'待核对', done:'已完成', unknown:'未追踪'};
 const blank = () => ({manual:{}, notes:{}, counts:{}, stock:{}, events:{}, confirmed:'', since:'2026-11-23', autoSync:true});
 function load() {
@@ -122,6 +139,8 @@ function availability(task, map = selected, fieldOnly=false) {
   return 'ready';
 }
 function render() {
+  if(filter==='raid'&&!Object.hasOwn(maps,selected))filter='open';
+  el('filter').querySelector('[value="raid"]').disabled=!Object.hasOwn(maps,selected);
   const active = tasks.filter(task => status(task) === 'accepted');
   const catalogMode=filter==='all'||filter==='unknown';
   el('filter').value=filter;
@@ -132,16 +151,21 @@ function render() {
   const candidates=filter==='all'?tasks:filter==='unknown'?tasks.filter(t=>status(t)==='unknown'):active;
   const availableMaps = ['all', ...Object.keys(maps), 'other'];
   el('maps').innerHTML = availableMaps.map(map => {
-    const count = candidates.filter(task => map === 'all' || task.maps.includes(map) || (map === 'other' && !task.maps.some(key=>Object.hasOwn(maps,key)))).length;
+    const count = candidates.filter(task => filter==='raid'&&maps[map]?raidTask(task,map):map === 'all' || task.maps.includes(map) || (map === 'other' && !task.maps.some(key=>Object.hasOwn(maps,key)))).length;
     return '<button data-map="'+esc(map)+'" class="'+(map===selected?'active':'')+'" aria-pressed="'+(map===selected)+'">'+esc(map==='all'?'全部地图':map==='other'?'商人交付 / 其他':mapName(map))+'<span>'+count+'</span></button>';
   }).join('');
   const pool = tasks.filter(activeMap);
-  updateStats(pool);
+  updateStats(filter==='raid'?pool.filter(t=>raidTask(t,selected)):pool);
   document.querySelectorAll('[data-filter]').forEach(button => button.setAttribute('aria-pressed',button.dataset.filter===filter));
   el('title').textContent=selected==='all'?'任务概览':selected==='other'?'商人交付 / 其他':mapName(selected);
   el('stock-count').textContent=Object.values(state.stock).filter(Boolean).length+' 项';
   const query=el('search').value.trim();
-  const matches= pool.filter(t => (filter==='all' || (filter==='open' ? status(t)==='accepted' : availability(t)===filter)) &&
+  const matchesFilter=t=>{
+    if(filter==='raid')return raidTask(t,selected);
+    if(filter==='open')return status(t)==='accepted';
+    return filter==='all'||availability(t)===filter;
+  };
+  const matches=pool.filter(t=>matchesFilter(t) &&
     textMatch([t.name,t.en,t.trader,merchantName(t),...(t.keys||[]).map(k=>stockName(k.item)),...t.maps.filter(map=>Object.hasOwn(maps,map)).map(mapName)].join(' '),query));
   matches.sort((a,b) => (state.events[b.id]?.time || '').localeCompare(state.events[a.id]?.time || '') || a.name.localeCompare(b.name,'zh'));
   el('scope').textContent=matches.length+' 项 · 日志提供接取和交付线索，目标进度可在任务中手动修正。';
@@ -153,11 +177,11 @@ function render() {
 let visibleTasks=[];
 function updateStats(pool) {
   const counts={open:pool.filter(t=>status(t)==='accepted').length};
-  for (const key of ['ready','blocked','done']) counts[key]=pool.filter(t=>availability(t)===key).length;
+  for (const key of ['ready','blocked','done']) counts[key]=pool.filter(t=>availability(t,selected,filter==='raid')===key).length;
   for (const [key,value] of Object.entries(counts)) el('num-'+key).textContent=value;
 }
 function card(task) {
-  const outcome=availability(task);
+  const outcome=availability(task,selected,filter==='raid');
   const comment=state.notes[task.id];
   const track=outcome==='unknown'?'<button data-start="'+task.id+'">加入待办</button>':'';
   return '<article class="card" id="task-'+task.id+'"><div class="card-head"><div><h2 tabindex="-1">'+esc(task.name)+'</h2><div class="sub">'+esc([merchantName(task),...task.maps.filter(map=>Object.hasOwn(maps,map)).map(mapName)].filter(Boolean).join(' · '))+'</div></div><span class="badge '+outcome+'">'+(labels[outcome]||'待核对')+'</span></div>'+
@@ -177,7 +201,7 @@ function setStock(target,input) {
 }
 function supplyControls(task) {
   if(status(task)!=='accepted') return '';
-  return requirements(task).map(({key,have,count})=>
+  return requirements(task,selected,filter==='raid').map(({key,have,count})=>
     '<label class="supply-row"><span>'+esc(stockName(key))+'</span><span>'+
     stockInput(key,have)+' / '+count+'</span></label>').join('');
 }
@@ -229,7 +253,7 @@ function updateGoal(input) {
   const label=input.closest('label').querySelector('[data-value]');
   if(label) label.textContent=counts[goal.id]+' / 1';
   const badge=card.querySelector('.badge');
-  const result=availability(task);
+  const result=availability(task,selected,filter==='raid');
   badge.className='badge '+result;
   badge.textContent=labels[result]||'待核对';
   card.querySelector('[data-supply]').innerHTML=supplyControls(task);
@@ -252,7 +276,7 @@ function syncMapAddress() {
   history.replaceState(null,'',mapView && Object.hasOwn(maps,selected) ? '#map='+encodeURIComponent(selected) : location.pathname+location.search);
 }
 function resetCamera() {
-  Object.assign(camera,{zoom:1,x:0,y:0,place:''});
+  Object.assign(camera,{zoom:1,x:0,y:0,place:'',focus:null});
 }
 let selectedTaskIds=[];
 function renderTaskPane() {
@@ -270,7 +294,7 @@ function renderTaskPane() {
 function catalogRow(task) {
   const places=task.maps.filter(map=>Object.hasOwn(maps,map)).map(mapName);
   const description=[merchantName(task),places.length>4?'多图':places.join('、')].filter(Boolean).join(' · ');
-  const outcome=availability(task);
+  const outcome=availability(task,selected,filter==='raid');
   return '<details class="catalog-row" data-id="'+task.id+'"><summary><span>'+esc(task.name)+
     '<small>'+esc(description)+'</small></span><span class="badge '+outcome+'">'+esc(labels[outcome])+'</span></summary></details>';
 }
@@ -282,6 +306,7 @@ el('tasks').addEventListener('toggle',event=>{
 },true);
 function switchTasks(next) {
   filter=next;
+  if(camera.focus)resetCamera();
   selectedPin=null;
   el('search').value='';
   if(next==='all' || !mapView){selected='all';mapView=false;syncMapAddress();}
@@ -333,6 +358,11 @@ function renderMap(matches) {
     } else groups.push({key:taskId+'-'+goalId+'-'+x+'-'+y,x,y,points:[point]});
   }
   const placed=new Set(groups.flatMap(group=>group.points.map(point=>point.taskId)));
+  if(camera.focus && filter==='all'){
+    const [taskId,goalId,x,y]=camera.focus;
+    const target=groups.find(g=>g.points.some(p=>p.taskId===taskId&&p.goalId===goalId)&&Math.hypot((g.x-x)*asset.ratio,g.y-y)<2.9);
+    if(target)selectedPin=target.key;
+  }
   const markers=groups.map(group=>{
     const done=group.points.every(p=>recordedCount(byId.get(p.taskId),p.goal)>=p.goal.count);
     const title=[...new Set(group.points.map(p=>byId.get(p.taskId).name))].join('、');
@@ -386,7 +416,15 @@ function setupMapCamera(ratio) {
   }
   function paint() {
     const width=Math.min(viewport.clientWidth, viewport.clientHeight*ratio);
+    if(!width)return;
     const height=width/ratio;
+    if(camera.focus){
+      const [, ,x,y]=camera.focus;
+      camera.zoom=Math.min(6,Math.max(3,viewport.clientWidth/width,viewport.clientHeight/height));
+      camera.x=(.5-x/100)*width*camera.zoom;
+      camera.y=(.5-y/100)*height*camera.zoom;
+
+    }
     const extraX=Math.max(0,(width*camera.zoom-viewport.clientWidth)/2);
     const extraY=Math.max(0,(height*camera.zoom-viewport.clientHeight)/2);
     camera.x=Math.max(-extraX,Math.min(extraX,camera.x));
@@ -460,6 +498,7 @@ function setupMapCamera(ratio) {
     crowd.textContent=crowded?'放大查看另 '+crowded+' 个任务点':'';
   }
   function zoom(next,x=0,y=0) {
+    camera.focus=null;
     const value=Math.max(1,Math.min(6,next));
     const scale=value/camera.zoom;
     camera.x=x-(x-camera.x)*scale;
@@ -481,6 +520,7 @@ function setupMapCamera(ratio) {
   };
   viewport.onpointermove=event=>{
     if(!drag || drag.id!==event.pointerId) return;
+    camera.focus=null;
     camera.x+=event.clientX-drag.x;camera.y+=event.clientY-drag.y;
     drag.x=event.clientX;drag.y=event.clientY;
     if(!dragFrame)dragFrame=requestAnimationFrame(()=>{dragFrame=0;if(canvas.isConnected)paint();});
@@ -489,7 +529,7 @@ function setupMapCamera(ratio) {
   viewport.onkeydown=event=>{
     if(event.target!==viewport) return;
     const shift={ArrowLeft:[48,0],ArrowRight:[-48,0],ArrowUp:[0,48],ArrowDown:[0,-48]}[event.key];
-    if(shift){event.preventDefault();camera.x+=shift[0];camera.y+=shift[1];paint();}
+    if(shift){camera.focus=null;event.preventDefault();camera.x+=shift[0];camera.y+=shift[1];paint();}
     else if(['+','=','-'].includes(event.key)){event.preventDefault();zoom(camera.zoom+(event.key==='-'?-.5:.5));}
   };
   const box=viewport.closest('.map-box');
@@ -501,7 +541,7 @@ function setupMapCamera(ratio) {
   }
   prioritize();
   picker.onchange=()=>{
-    camera.place=picker.value;
+    camera.focus=null;camera.place=picker.value;
     prioritize();
     const place=places.find(item=>item.dataset.place===picker.value);
     if(place) {
@@ -521,6 +561,9 @@ function setupMapCamera(ratio) {
   mapResizeObserver.observe(viewport);
   paint();
 }
+function raidTask(task,map){
+  return status(task)==='accepted' && task.maps.includes(map) && mapWork(task,map).length>0;
+}
 function mapWork(task,map){
   const required=task.goals.filter(g=>!g.optional&&!g.base);
   const specific=required.some(g=>g.maps.length);
@@ -536,6 +579,18 @@ function nearby(map,x,y,level){
     if(d<distance){best=callouts[map]?.[label]||label;distance=d;}
   }
   return best;
+}
+function locationLinks(task,map){
+  const points=(window.TARKOV_MAPS.points[map]||[]).filter(p=>p[0]===task.id);
+  if(!points.length)return '<small class="sub">'+esc(mapName(map))+' · 无固定坐标</small>';
+  const distinct=points.filter((p,i)=>!points.slice(0,i).some(q=>p[4]===q[4]&&Math.hypot(p[2]-q[2],p[3]-q[3])<1));
+  return distinct.map((point,i)=>{
+    const goal=task.goals.find(g=>g.id===point[1]);
+    const floor=window.TARKOV_MAPS.assets[map]?.floors?.[point[4]]?.name;
+    const place=nearby(map,point[2],point[3],point[4]);
+    return '<button data-locate="'+map+'" data-quest="'+task.id+'" data-point="'+points.indexOf(point)+'" title="'+esc(goal?.text)+'">'+
+      esc(mapName(map))+(floor?' · '+esc(floor):'')+'定位'+(distinct.length>1?' '+(i+1)+(place?' · '+esc(place)+'附近':''):'')+'</button>';
+  }).join('');
 }
 function stepGuide(task,goal){
   const names=new Set();
@@ -586,7 +641,7 @@ function showGuide(task) {
     ' · '+(task.xp??0).toLocaleString()+' 经验'+(task.level?' · 等级 '+task.level:'')+(task.kappa?' · 安全箱前置':'')+'</div>'+
     (task.guide?'<p>'+esc(task.guide)+'</p>':'')+
     (keys.length?'<p>相关钥匙 · '+esc(keys.join('、'))+'</p>':'')+
-    '<h3>目标与进度</h3><small class="sub">附近地标按直线距离估算，– 表示未记录。</small><ol>'+steps+'</ol><div class="chain">'+(el('edit-form')?[]:places).map(key=>'<button data-locate="'+key+'" data-quest="'+task.id+'">'+esc(mapName(key))+'定位</button>').join('')+'</div>'+
+    '<h3>目标与进度</h3><small class="sub">附近地标按直线距离估算，– 表示未记录。</small><ol>'+steps+'</ol><div class="chain">'+(el('edit-form')?[]:places).map(key=>locationLinks(task,key)).join('')+'</div>'+
     (before.length||after.length?'<h3>任务链</h3>'+chain('前置',before)+chain('后续',after)+(later.length?'<details><summary>再下一步 · '+later.length+' 项</summary>'+later.map(questButton).join(' ')+'</details>':'')+'<small class="sub">仅列已知关联，后续可能还有等级或其他条件。</small>':'')+'</div>'+
     '<div class="reader"><div class="pane-heading"><strong>中文百科</strong><button type="button" data-retry>重新加载</button><a target="_blank" rel="noopener noreferrer" href="'+source+'">单独打开 ↗</a></div>'+
     '<small class="sub">若百科空白，可重试或单独打开。任务步骤已在站内显示。</small><iframe title="中文任务攻略" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin" src="'+source+'"></iframe></div></section>';
@@ -616,7 +671,7 @@ function handleGuideClick(event) {
     showTaskPins=true;
     selected=locate.dataset.locate;
     const task=byId.get(locate.dataset.quest);
-    const point=window.TARKOV_MAPS.points[selected]?.find(p=>p[0]===task.id);
+    const point=window.TARKOV_MAPS.points[selected]?.filter(p=>p[0]===task.id)[Number(locate.dataset.point)];
     if(point?.[4]) labFloor=point[4];
     guideDialog.close();
     modal.close();
@@ -625,6 +680,7 @@ function handleGuideClick(event) {
     el('search').value=task.name;
     mapView=true;
     resetCamera();
+    if(point)camera.focus=point;
     syncMapAddress();
     render();
   }
@@ -672,7 +728,9 @@ function add() {
   el('catalog-search').oninput=draw; draw();
 }
 function acceptReport(report, {resumeLocal=false}={}) {
+  if(historical)throw Error('历史档案已暂停日志导入，请切换到最新档案。');
   if (report?.source!=='pve_quest_notifications_only' || !Array.isArray(report.latest_events_by_quest)) throw Error('请选择 PvE 助手导出的进度 JSON。');
+  const firstImport=!Object.keys(state.events).length&&!Object.keys(state.manual).length;
   let updated=0;
   let changed=resumeLocal && !state.autoSync;
   if(resumeLocal) state.autoSync=true;
@@ -680,13 +738,14 @@ function acceptReport(report, {resumeLocal=false}={}) {
     if(!e || typeof e.quest_id!=='string' || !/^[a-f0-9]{24}$/.test(e.quest_id) ||
        !['accepted','handed_in','failed'].includes(e.last_observed_event) ||
        !/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(e.event_time)) continue;
+    if(profiles.active!=='original' && state.since && e.event_time.slice(0,10)<state.since) continue;
     const previous=state.events[e.quest_id];
     if(previous && (previous.time>e.event_time || (previous.time===e.event_time && previous.status===e.last_observed_event))) continue;
     state.events[e.quest_id]={status:e.last_observed_event,time:e.event_time};
     updated++;
     changed=true;
   }
-  if(localMode && report.local_observations) {
+  if(profiles.active==='original' && localMode && report.local_observations) {
     for(const [questId, counts] of Object.entries(report.local_observations)) {
       const task=byId.get(questId);
       if(!task || !counts) continue;
@@ -699,6 +758,7 @@ function acceptReport(report, {resumeLocal=false}={}) {
   }
   const confirmed=typeof report.last_pve_profile_confirmation==='string'?report.last_pve_profile_confirmation.slice(0,16):'';
   if(confirmed>state.confirmed){state.confirmed=confirmed;changed=true;}
+  if(firstImport && updated && filter==='all' && !el('search').value && tasks.some(t=>status(t)==='accepted'))filter='open';
   if(changed) render();
   if(!changed || save()) {
     const unknown=Object.entries(state.events).filter(([id,event])=>
@@ -747,9 +807,12 @@ async function restoreDirectory() {
   }
 }
 function refreshControls() {
-  el('auto-refresh-option').hidden=!(localMode || logDirectory);
+  el('auto-refresh-option').hidden=historical||!(localMode || logDirectory);
+  if(historical)el('sync').disabled=true;
+  if(!historical && state.autoSync && (localMode||logDirectory) && timerWanted() && !el('auto-refresh').checked) startTimer();
 }
 async function sync({choose=false,automatic=false}={}) {
+  if(historical)return;
   if(automatic && !localMode && !logDirectory) return;
   if(!localMode && !canLinkLogs) {el('log-folder').click();return;}
   const revision=++progressRevision;
@@ -787,6 +850,7 @@ async function sync({choose=false,automatic=false}={}) {
     }
     if(revision!==progressRevision) return;
     acceptReport(report,{resumeLocal:true});
+    refreshControls();
     if(rememberFailed) el('sync-info').textContent+=' · 当前浏览器仅能在本次打开期间记住目录';
   } catch(error) {
     if(revision!==progressRevision) return;
@@ -841,7 +905,7 @@ el('tasks').onchange=event=>{
   const input=event.target;
   if(input.matches('input[data-goal]')) {
     updateGoal(input);
-    if(['ready','verify','blocked'].includes(filter)) render();
+    if(['raid','ready','verify','blocked'].includes(filter)) render();
   } else if(input.matches('input[data-stock]')) {
     setStock(state.stock,input);
     save();
@@ -854,6 +918,7 @@ el('map-view').onclick=()=>{
   selectedPin=null;resetCamera();syncMapAddress();render();
 };
 el('map-panel').onclick=event=>{
+  camera.focus=null;
   const pin=event.target.closest('[data-pin]'), exit=event.target.closest('[data-exit]');
   if(!pin&&!exit) return;
   selectedPin=pin?.dataset.pin||exit.dataset.exit;
@@ -864,6 +929,7 @@ el('map-panel').onclick=event=>{
 };
 el('map-detail').onclick=event=>{
   if(!event.target.closest('[data-clear-pin]')) return;
+  camera.focus=null;
   selectedPin=null;renderMap(visibleTasks);renderTaskPane();
 };
 el('map-panel').onchange=event=>{
@@ -899,7 +965,14 @@ modal.onclick=event=>{
 };
 el('sync').onclick=()=>sync();
 el('auto-refresh').onchange=event=>{
+  try{localStorage.setItem(timerKey,event.target.checked?'on':'off');}
+  catch{el('sync-info').textContent='浏览器无法保存定时刷新设置。';}
   if(!event.target.checked){stopAutoRefresh();return;}
+  startTimer();
+};
+function startTimer(){
+  clearInterval(autoRefreshTimer);
+  el('auto-refresh').checked=true;
   autoRefreshTimer=setInterval(()=>{
     if(document.hidden || guideDialog.open || modal.open || el('sync').disabled || document.activeElement?.matches('[data-goal],[data-stock]')) return;
     sync({automatic:true});
@@ -910,6 +983,10 @@ el('import').onclick=()=>{
     '<div class="dialog-actions"><button type="button" data-pick="file">选择进度 JSON</button>'+
     '<button type="button" data-pick="log-folder">单次读取 Logs</button>'+
     (!localMode && canLinkLogs?'<button type="button" class="primary" data-pick="link-logs">连接 Logs 文件夹</button>':'')+'</div>');
+  if(historical){
+    el('modal-body').querySelector('.dialog-actions').remove();
+    el('modal-body').querySelector('p').textContent='历史档案不读取日志，仍可下载或恢复当前档案的备份。';
+  }
   mountBackup();
   for(const button of modal.querySelectorAll('[data-pick]')) button.onclick=()=>{
     modal.close();
@@ -920,18 +997,18 @@ el('import').onclick=()=>{
 el('log-folder').onchange=event=>importProgress(event.target,tarkovLogImport.fromFiles);
 el('file').onchange=event=>importProgress(event.target,async ([file])=>JSON.parse((await file.text()).replace(/^\uFEFF/,'')));
 el('clear-progress').onclick=()=>{
-  openDialog('清除本机进度','<p>清除当前浏览器里的任务进度、备注、钥匙与道具记录，以及日志统计起点。游戏日志文件会保留。</p>'+
+  openDialog('清除本机进度','<p>仅清除「'+esc(currentProfile.name)+'」里的任务进度、备注、钥匙与道具记录。保留统计起点、其他档案和游戏日志。</p>'+
     '<div class="dialog-actions"><button type="button" data-close>取消</button><button type="button" class="primary" id="confirm-clear">确认清除</button></div>');
   el('confirm-clear').onclick=()=>{
-    const next={...blank(),autoSync:false};
+    const next={...blank(),since:state.since,autoSync:false};
     try { localStorage.setItem(storageKey,JSON.stringify(next)); }
     catch { modal.close();el('sync-info').textContent=SAVE_ERROR;return; }
     progressRevision++;
     stopAutoRefresh();
+    state=next;
     logDirectory=undefined;
     refreshControls();
-    if(!localMode && canLinkLogs) directoryStore('delete').catch(()=>{});
-    state=next;
+    if(!historical && !localMode && canLinkLogs) directoryStore('delete').catch(()=>{});
     filter='all';
     selectedPin=null;
     modal.close();
@@ -940,6 +1017,11 @@ el('clear-progress').onclick=()=>{
   };
 };
 window.addEventListener('storage',event=>{
+  if(event.key===profileKey){
+    progressRevision++;stopAutoRefresh();
+    location.reload();return;
+  }
+  if(event.key===timerKey){stopAutoRefresh();refreshControls();return;}
   if(event.key!==storageKey) return;
   progressRevision++;
   state=load();
@@ -958,6 +1040,10 @@ window.addEventListener('hashchange',()=>{
 });
 refreshControls();
 render();
-if(localMode && state.autoSync) sync();
+el('profiles').textContent=historical?'历史档案':'转生档案';
+el('profiles').title=currentProfile.name;
+if(profiles.list.length>1)document.querySelector('.brand small').textContent=(historical?'历史 · ':'当前 · ')+currentProfile.name;
+if(historical)el('sync-info').textContent='历史档案 · '+currentProfile.name+' · 已暂停日志同步';
+else if(localMode && state.autoSync) sync();
 else el('sync-info').textContent=state.autoSync || Object.keys(state.events).length ? importHint : clearedHint;
-if(!localMode && state.autoSync && canLinkLogs) restoreDirectory();
+if(!historical && !localMode && state.autoSync && canLinkLogs) restoreDirectory();

@@ -108,3 +108,9 @@ a.guide-link:hover{background:#214464;color:white}
 }
 
 .map-leader.traced{z-index:8;color:white!important;box-shadow:0 0 4px #000;height:2px}
+.profile-row{display:flex;gap:.6rem;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding:.6rem 0;overflow-wrap:anywhere}
+.profile-row small{margin:.2rem 0}
+.profile-row b{color:#85e2c4;white-space:nowrap}
+#new-profile summary{cursor:pointer;color:#a4d5fa;margin:1rem 0}
+#profile-error{color:#ffbd92}
+@media(max-width:600px){.map-mode .headactions button{font-size:.67rem;padding:.28rem .23rem}.map-mode .brand strong{font-size:.8rem}}

@@ -19,7 +19,7 @@ vm.runInContext(['const {tasks, maps, items}=window.TARKOV;',...helpers,
   app.slice(app.indexOf('function recordedCount('),app.indexOf('function progress(')),
   desk.slice(desk.indexOf('function completionLinks('),desk.indexOf("el('recommend')")),
   desk.slice(desk.indexOf('function encodeBackup('),desk.indexOf('function mountBackup(')),
-  app.slice(app.indexOf('function mapWork('),app.indexOf('function openDialog('))].join('\n'),context);
+  app.slice(app.indexOf('function raidTask('),app.indexOf('function openDialog('))].join('\n'),context);
 const tasks=context.window.TARKOV.tasks;
 for(const task of tasks){
   context.showGuide(task);
@@ -96,3 +96,54 @@ async function testRestore(){
   console.log('restore preview, cancel, quota and confirmation passed');
 }
 testRestore().catch(e=>{console.error(e);process.exitCode=1;});
+
+function testProfiles(){
+  const db=new Map(),controls={};
+  const storage={getItem:k=>db.get(k)??null,setItem:(k,v)=>db.set(k,v)};
+  const sandbox=()=>{
+    const c=vm.createContext({localStorage:storage,el:k=>controls[k]??={},location:{reload(){}},filter:'all',tasks,
+      stopAutoRefresh(){},render(){},save(){return true;},localMode:true,byId:new Map(tasks.map(t=>[t.id,t]))});
+    vm.runInContext([
+      app.slice(app.indexOf('const originalKey='),app.indexOf('let logDirectory;')),
+      app.slice(app.indexOf('function status('),app.indexOf('function objectivesFor(')),
+      app.slice(app.indexOf('function acceptReport('),app.indexOf('const importHint=')),
+      desk.slice(desk.indexOf('function selectProfile('),desk.indexOf("el('profiles').onclick"))
+    ].join('\n'),c);
+    return c;
+  };
+  const first=sandbox(),key=vm.runInContext('storageKey',first);
+  const firstData=context.encodeBackup(state);
+  db.set(key,JSON.stringify(JSON.parse(firstData).data));
+  db.set(key+'-timer','on');
+  assert.ok(first.timerWanted());
+  first.selectProfile('second',{id:'second',name:'新档',since:'2026-12-11'});
+  const second=sandbox(),current=vm.runInContext('state',second);
+  assert.equal(second.timerWanted(),false);
+  for(const field of ['notes','counts','stock','manual','events'])assert.equal(Object.keys(current[field]).length,0);
+  const report={source:'pve_quest_notifications_only',local_observations:state.counts,latest_events_by_quest:[
+    {quest_id:id,event_time:'2026-12-10 09:00:00',last_observed_event:'handed_in'}]};
+  second.acceptReport(report);
+  assert.equal(Object.keys(current.events).length,0);
+  assert.equal(Object.keys(current.counts).length,0);
+  report.latest_events_by_quest[0].event_time='2026-12-11 09:00:00';
+  report.latest_events_by_quest[0].last_observed_event='accepted';
+  second.acceptReport(report);
+  assert.equal(current.events[id].status,'accepted');
+  assert.equal(second.filter,'open');
+  second.selectProfile('original');
+  const old=sandbox();
+  assert.equal(vm.runInContext('state',old).notes[id],state.notes[id]);
+  assert.throws(()=>old.acceptReport(report));
+  assert.deepEqual(JSON.parse(db.get(key)),JSON.parse(firstData).data);
+  console.log('profile isolation, date, timer and historical sync tests passed');
+}
+testProfiles();
+for(const task of tasks){
+  for(const map of task.maps){
+    const links=context.locationLinks(task,map);
+    assert.equal(links.includes('data-locate='),!!points[map]?.some(p=>p[0]===task.id));
+  }
+}
+const medical=tasks.find(t=>t.name==='医疗隐私 - 6');
+assert.equal(context.requirements(medical,'factory',true).some(r=>r.key===medical.goals[1].requires[0].item),false);
+console.log('all location links and field-only supplies checked');

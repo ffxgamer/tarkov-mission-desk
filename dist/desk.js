@@ -1,6 +1,6 @@
 'use strict';
 function pendingTasks(){
-  return tasks.filter(t=>activeMap(t)&&status(t)==='accepted');
+  return tasks.filter(t=>activeMap(t)&&status(t)==='accepted'&&(filter!=='raid'||raidTask(t,selected)));
 }
 el('priority').onclick=()=>{
   const rows=pendingTasks().map(t=>({t,next:completionLinks(t).length}));
@@ -10,7 +10,7 @@ el('priority').onclick=()=>{
 };
 el('plan').onclick=()=>{
   const pending=pendingTasks().filter(t=>!maps[selected]||mapWork(t,selected).length), needs=new Map();
-  for(const task of pending) for(const r of requirements(task)){
+  for(const task of pending) for(const r of requirements(task,selected,true)){
     const reusable=task.keys.some(k=>k.item===r.key)||task.goals.some(g=>g.requires.some(q=>q.item===r.key&&q.reusable));
     const previous=needs.get(r.key)||0;
     needs.set(r.key,reusable?Math.max(previous,r.count):previous+r.count);
@@ -34,7 +34,7 @@ el('plan').onclick=()=>{
     stops.get(place).add(task);
   }
   const name=label=>callouts[selected]?.[label]||label;
-  openDialog('出发清单 · '+(maps[selected]||'当前范围'),'<p class="sub">'+pending.length+' 项待办 · 汇总已知物资，包含交付物。共用钥匙只计一次。</p>'+
+  openDialog('出发清单 · '+(maps[selected]||'当前范围'),'<p class="sub">'+pending.length+' 项待办 · 仅列局内物资，商人交付物不计入。共用钥匙只计一次。</p>'+
     (list||'暂无已知物资需求。')+
     (stops.size?'<h3>按附近地标规划</h3><p class="sub">以当前楼层的直线距离排序，多个可能刷新点会分别列出。路线未考虑围墙和通行条件。</p><label>起点 <select id="route-origin">'+locations.map((p,i)=>'<option value="'+i+'">'+esc(name(p[2]))+'</option>').join('')+'</select></label><ol id="route-list"></ol>':'<p>在单张地图上查看有坐标的待办路线。</p>'));
   if(!stops.size)return;
@@ -115,7 +115,7 @@ function completionLinks(t){
 function rankMaps(){
   const accepted=tasks.filter(t=>status(t)==='accepted');
   return Object.keys(maps).map(map=>{
-    const pending=accepted.filter(t=>t.maps.includes(map)&&mapWork(t,map).length);
+    const pending=accepted.filter(t=>raidTask(t,map));
     const group=kind=>pending.filter(t=>availability(t,map,true)===kind);
     const ready=group('ready'), verify=group('verify'), blocked=group('blocked');
     const next=new Set(ready.flatMap(completionLinks));
@@ -137,7 +137,7 @@ el('recommend').onclick=()=>{
       }).join('')+'</details></section>').join('')||'<p>没有已记录的地图待办，请先同步日志或手动追踪任务。</p>'));
   for(const button of modal.querySelectorAll('[data-trip]'))button.onclick=()=>{
     modal.close();
-    filter='open';el('search').value='';
+    filter='raid';showTaskPins=true;el('search').value='';
     el('maps').querySelector('[data-map="'+button.dataset.trip+'"]').click();
   };
 };
@@ -194,3 +194,49 @@ function mountBackup(){
     }catch{info.textContent='无法识别此备份，原进度保持不变。日志 JSON 请用上方的选择进度功能。';}
   };
 }
+
+function selectProfile(id,addition){
+  const list=addition?[...profiles.list,addition]:profiles.list;
+  const latest=readProfiles();
+  if(JSON.stringify(latest)!==JSON.stringify(profiles))throw Error('档案已在其他标签页更新，请刷新后重试。');
+  if(!list.some(p=>p.id===id))throw Error('未找到档案。');
+  if(addition){
+    const key=keyFor(id);
+    if(localStorage.getItem(key)!==null)throw Error('档案编号已存在，请重试。');
+    localStorage.setItem(key,JSON.stringify({...blank(),since:addition.since}));
+  }
+  localStorage.setItem(profileKey,JSON.stringify({active:id,list}));
+  progressRevision++;
+  stopAutoRefresh();
+  location.reload();
+}
+el('profiles').onclick=()=>{
+  const today=new Date(Date.now()+28800000).toISOString().slice(0,10);
+  openDialog('转生档案','<p class="sub">每个档案单独保存任务、备注、库存和定时刷新设置。只有最新档案读取游戏日志。切换后会重新载入页面。</p>'+
+    [...profiles.list].reverse().map(p=>{
+      const data=p.id===profiles.active?state:JSON.parse(localStorage.getItem(keyFor(p.id))||'{}');
+      return '<div class="profile-row"><div><strong>'+esc(p.name)+'</strong><small class="step-info">'+
+        (p.id===profiles.list.at(-1).id?'最新档案':'历史档案')+' · 从 '+esc(data.since||'不限日期')+' · '+Object.keys(data.events||{}).length+' 条任务记录</small></div>'+
+        (p.id===profiles.active?'<b>使用中</b>':'<button data-profile="'+esc(p.id)+'">切换</button>')+'</div>';
+    }).join('')+
+    '<details id="new-profile"><summary>＋ 新建转生档案</summary><form id="profile-form">'+
+    '<label class="form-field">档案名称<input name="name" required maxlength="24" placeholder="例如：二转"></label>'+
+    '<label class="form-field">日志起点（北京时间，含当天）<input name="since" type="date" required value="'+today+'" max="'+today+'"></label>'+
+    '<p class="sub">新档从空白开始，旧档仍可切换查看。同一天转生前的日志也可能计入，建议核对。导入与备份只作用于当前档案。</p>'+
+    '<button class="primary">创建并切换</button></form></details><p role="alert" id="profile-error"></p>');
+  function change(id,addition){
+    try{selectProfile(id,addition);}
+    catch(error){el('profile-error').textContent=error.message||SAVE_ERROR;}
+  }
+  for(const b of modal.querySelectorAll('[data-profile]'))b.onclick=()=>change(b.dataset.profile);
+  el('profile-form').onsubmit=event=>{
+    event.preventDefault();
+    const form=new FormData(event.target);
+    const name=form.get('name').trim(),since=form.get('since');
+    if(!name||profiles.list.some(p=>p.name===name)){
+      el('profile-error').textContent='请输入未使用的档案名称。';return;
+    }
+    const id=crypto.randomUUID?.()||String(Date.now());
+    change(id,{id,name,since});
+  };
+};
