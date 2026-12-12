@@ -22,6 +22,8 @@ jobs:
       - name: 校验网页脚本
         run: |
           node --check dist/app.js
+          node --check dist/desk.js
+          node test-guides.cjs
           node --check dist/log-import.js
       - uses: actions/upload-pages-artifact@v4
         with:

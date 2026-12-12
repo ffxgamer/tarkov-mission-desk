@@ -458,16 +458,87 @@ function setupMapCamera(ratio) {
   mapResizeObserver.observe(viewport);
   paint();
 }
-function links(task) {
-  return '<button class="guide-link" data-guide="'+task.id+'">中文攻略</button>';
+const followups=new Map(tasks.map(task=>[task.id,[]]));
+for(const task of tasks) {
+  for(const id of task.previous||[]) followups.get(id)?.push(task);
 }
-function open(title, body) {
+function questButton(task) {
+  return '<button data-guide="'+task.id+'">'+esc(task.name)+'</button>';
+}
+const guideDialog=document.createElement('dialog');
+guideDialog.id='guide-dialog';
+guideDialog.setAttribute('aria-labelledby','guide-title');
+document.body.append(guideDialog);
+guideDialog.addEventListener('close',()=>{
+  if(!guideDialog.open) guideDialog.replaceChildren();
+});
+function showGuide(task) {
+  const source='https://www.eftarkov.com/task/'+task.id;
+  const before=(task.previous||[]).map(id=>byId.get(id)).filter(Boolean);
+  const after=followups.get(task.id);
+  const chain=(title,list)=>list.length?'<div class="chain"><strong>'+title+'</strong>'+list.map(questButton).join('')+'</div>':'';
+  const places=task.maps.filter(key=>maps[key]);
+  const steps=task.goals.map(goal=>'<li>'+esc(goal.text)+(goal.count>1?' × '+goal.count:'')+
+    (goal.optional?'（可选）':'')+'</li>').join('');
+  const keys=(task.keys||[]).map(k=>stockName(k.item));
+  guideDialog.innerHTML='<div class="dialog-title"><h2 id="guide-title">'+esc(task.name)+'</h2><button type="button" data-back aria-label="关闭攻略">返回</button></div>'+'<section class="guide"><div class="guide-summary"><div class="sub">'+esc(merchantName(task))+
+    ' · '+(task.xp??0).toLocaleString()+' 经验'+(task.level?' · 等级 '+task.level:'')+(task.kappa?' · 安全箱前置':'')+'</div>'+
+    (task.guide?'<p>'+esc(task.guide)+'</p>':'')+
+    (keys.length?'<p>相关钥匙 · '+esc(keys.join('、'))+'</p>':'')+
+    '<ol>'+steps+'</ol><div class="chain">'+(el('edit-form')?[]:places).map(key=>'<button data-locate="'+key+'" data-quest="'+task.id+'">'+esc(mapName(key))+'定位</button>').join('')+'</div>'+
+    chain('前置',before)+chain('后续',after)+'</div>'+
+    '<div class="reader"><div class="pane-heading"><strong>中文百科</strong><button type="button" data-retry>重新加载</button><a target="_blank" rel="noopener noreferrer" href="'+source+'">单独打开 ↗</a></div>'+
+    '<small class="sub">若百科空白，可重试或单独打开。任务步骤已在站内显示。</small><iframe title="中文任务攻略" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin" src="'+source+'"></iframe></div></section>';
+  if(!guideDialog.open) guideDialog.showModal();
+  guideDialog.scrollTop=0;
+  guideDialog.querySelector('[data-back]').focus();
+}
+function handleGuideClick(event) {
+  if(event.target.closest('[data-back]')) return guideDialog.close();
+  if(event.target.closest('[data-retry]')) {
+    const frame=guideDialog.querySelector('iframe');
+    frame.src=frame.src;
+    return;
+  }
+
+  const guide=event.target.closest('[data-guide]');
+  if(guide) {
+    if(event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const task=byId.get(guide.dataset.guide);
+    if(!task) return;
+    showGuide(task);
+    event.preventDefault();
+    return;
+  }
+  const locate=event.target.closest('[data-locate]');
+  if(locate) {
+    selected=locate.dataset.locate;
+    const task=byId.get(locate.dataset.quest);
+    const point=window.TARKOV_MAPS.points[selected]?.find(p=>p[0]===task.id);
+    if(point?.[4]) labFloor=point[4];
+    guideDialog.close();
+    modal.close();
+    selectedPin=null;
+    filter='all';
+    el('search').value=task.name;
+    mapView=true;
+    resetCamera();
+    syncMapAddress();
+    render();
+  }
+}
+document.addEventListener('click',handleGuideClick,true);
+modal.addEventListener('close',()=>{if(!modal.open) el('modal-body').replaceChildren();});
+function links(task) {
+  return '<a class="guide-link" aria-haspopup="dialog" href="https://www.eftarkov.com/task/'+task.id+'" target="_blank" rel="noopener noreferrer" data-guide="'+task.id+'">中文攻略</a>';
+}
+function openDialog(title, body) {
   el('modal-body').innerHTML='<div class="dialog-title"><h2>'+esc(title)+'</h2><button type="button" data-close aria-label="关闭">×</button></div>'+body;
   if (!modal.open) modal.showModal();
 }
 function edit(task) {
   const choices=['unknown','accepted','handed_in','failed'].map(key => '<option value="'+key+'" '+(status(task)===key?'selected':'')+'>'+({unknown:'未追踪',accepted:'进行中',handed_in:'已交付',failed:'失败'}[key])+'</option>').join('');
-  open(task.name,'<div class="detail-actions">'+links(task)+'</div><form id="edit-form"><label class="form-field">任务状态<select name="status">'+choices+'</select></label><div>'+task.goals.map(goal => '<label class="objective"><span>'+esc(goal.text)+(goal.maps.length?'<small class="sub"> · '+esc(goal.maps.filter(map=>Object.hasOwn(maps,map)).map(mapName).join('、'))+'</small>':'')+'</span><span><input type="number" min="0" max="'+goal.count+'" value="'+(recordedCount(task,goal)??'')+'" placeholder="未记录" name="'+goal.id+'"> / '+goal.count+'</span></label>').join('')+'</div><label class="form-field">备注<textarea name="note" maxlength="3000" placeholder="例如：宿舍点已踩，下次只去厂区。">'+esc(state.notes[task.id])+'</textarea></label><div class="dialog-actions"><button type="button" data-close>取消</button><button class="primary">保存</button></div></form>');
+  openDialog(task.name,'<div class="detail-actions">'+links(task)+'</div><form id="edit-form"><label class="form-field">任务状态<select name="status">'+choices+'</select></label><div>'+task.goals.map(goal => '<label class="objective"><span>'+esc(goal.text)+(goal.maps.length?'<small class="sub"> · '+esc(goal.maps.filter(map=>Object.hasOwn(maps,map)).map(mapName).join('、'))+'</small>':'')+'</span><span><input type="number" min="0" max="'+goal.count+'" value="'+(recordedCount(task,goal)??'')+'" placeholder="未记录" name="'+goal.id+'"> / '+goal.count+'</span></label>').join('')+'</div><label class="form-field">备注<textarea name="note" maxlength="3000" placeholder="例如：宿舍点已踩，下次只去厂区。">'+esc(state.notes[task.id])+'</textarea></label><div class="dialog-actions"><button type="button" data-close>取消</button><button class="primary">保存</button></div></form>');
   el('edit-form').onsubmit=event => {
     event.preventDefault();
     const data=new FormData(event.target);
@@ -480,7 +551,7 @@ function edit(task) {
 function inventory() {
   const relevant = new Set(tasks.filter(t=>status(t)==='accepted').filter(activeMap).flatMap(t=>requirements(t).map(r=>r.key)));
   const sorted=Object.keys(items).sort((a,b)=>Number(relevant.has(b))-Number(relevant.has(a))||stockName(a).localeCompare(stockName(b),'zh'));
-  open('钥匙与道具','<p class="sub">留空表示待核对，填 0 表示确认没有。优先列出所选地图未完成目标所需的物资。</p><label class="form-field">日志统计起点（请按实际转生日调整）<input type="date" id="since" value="'+esc(state.since)+'"></label><label class="form-field">搜索物资<input type="search" id="item-search" placeholder="钥匙、MS2000、摄像机"></label><form id="stock-form"><div id="stock-list" class="catalog-results"></div><div class="dialog-actions"><button type="button" data-close>取消</button><button class="primary">保存</button></div></form>');
+  openDialog('钥匙与道具','<p class="sub">留空表示待核对，填 0 表示确认没有。优先列出所选地图未完成目标所需的物资。</p><label class="form-field">日志统计起点（请按实际转生日调整）<input type="date" id="since" value="'+esc(state.since)+'"></label><label class="form-field">搜索物资<input type="search" id="item-search" placeholder="钥匙、MS2000、摄像机"></label><form id="stock-form"><div id="stock-list" class="catalog-results"></div><div class="dialog-actions"><button type="button" data-close>取消</button><button class="primary">保存</button></div></form>');
   const draft={...state.stock};
   const draw=()=>{
     const query=el('item-search').value.trim();
@@ -494,7 +565,7 @@ function inventory() {
   draw();
 }
 function add() {
-  open('从任务目录添加','<label class="form-field">搜索任务<input id="catalog-search" type="search" placeholder="输入任务名称"></label><div id="catalog-results" class="catalog-results"></div>');
+  openDialog('从任务目录添加','<label class="form-field">搜索任务<input id="catalog-search" type="search" placeholder="输入任务名称"></label><div id="catalog-results" class="catalog-results"></div>');
   const draw=()=>{const query=el('catalog-search').value.trim();el('catalog-results').innerHTML=tasks.filter(t=>(query || activeMap(t))&&textMatch(t.name+' '+t.en,query)).slice(0,35).map(t=>'<button data-track="'+t.id+'">'+esc(t.name)+' <small class="sub">'+esc(merchantName(t))+'</small></button>').join('')||'<p>没有找到任务。</p>';};
   el('catalog-search').oninput=draw; draw();
 }
@@ -662,7 +733,7 @@ el('tasks').onclick=event=>{
   const button=event.target.closest('[data-edit]');
   if(button) edit(byId.get(button.dataset.edit));
   const photo=event.target.closest('[data-image]');
-  if(photo) open(photo.dataset.caption,'<figure class="lightbox"><img src="'+esc(photo.dataset.image)+'" alt="'+esc(photo.dataset.caption)+'" referrerpolicy="no-referrer"><figcaption><a href="'+esc(photo.dataset.credit)+'" target="_blank" rel="noopener noreferrer">查看图片来源</a></figcaption></figure>');
+  if(photo) openDialog(photo.dataset.caption,'<figure class="lightbox"><img src="'+esc(photo.dataset.image)+'" alt="'+esc(photo.dataset.caption)+'" referrerpolicy="no-referrer"><figcaption><a href="'+esc(photo.dataset.credit)+'" target="_blank" rel="noopener noreferrer">查看图片来源</a></figcaption></figure>');
 };
 el('tasks').onchange=event=>{
   const input=event.target;
@@ -722,12 +793,12 @@ el('sync').onclick=()=>sync();
 el('auto-refresh').onchange=event=>{
   if(!event.target.checked){stopAutoRefresh();return;}
   autoRefreshTimer=setInterval(()=>{
-    if(document.hidden || modal.open || el('sync').disabled || document.activeElement?.matches('[data-goal],[data-stock]')) return;
+    if(document.hidden || guideDialog.open || modal.open || el('sync').disabled || document.activeElement?.matches('[data-goal],[data-stock]')) return;
     sync({automatic:true});
   },60000);
 };
 el('import').onclick=()=>{
-  open('导入进度','<p>选择《逃离塔科夫》游戏目录里的 <strong>Logs</strong> 文件夹。浏览器只读取日志中的 PvE 任务事件。</p>'+
+  openDialog('导入进度','<p>选择《逃离塔科夫》游戏目录里的 <strong>Logs</strong> 文件夹。浏览器只读取日志中的 PvE 任务事件。</p>'+
     '<div class="dialog-actions"><button type="button" data-pick="file">选择进度 JSON</button>'+
     '<button type="button" data-pick="log-folder">单次读取 Logs</button>'+
     (!localMode && canLinkLogs?'<button type="button" class="primary" data-pick="link-logs">连接 Logs 文件夹</button>':'')+'</div>');
@@ -740,7 +811,7 @@ el('import').onclick=()=>{
 el('log-folder').onchange=event=>importProgress(event.target,tarkovLogImport.fromFiles);
 el('file').onchange=event=>importProgress(event.target,async ([file])=>JSON.parse((await file.text()).replace(/^\uFEFF/,'')));
 el('clear-progress').onclick=()=>{
-  open('清除本机进度','<p>清除当前浏览器里的任务进度、备注、钥匙与道具记录，以及日志统计起点。游戏日志文件会保留。</p>'+
+  openDialog('清除本机进度','<p>清除当前浏览器里的任务进度、备注、钥匙与道具记录，以及日志统计起点。游戏日志文件会保留。</p>'+
     '<div class="dialog-actions"><button type="button" data-close>取消</button><button type="button" class="primary" id="confirm-clear">确认清除</button></div>');
   el('confirm-clear').onclick=()=>{
     const next={...blank(),autoSync:false};
