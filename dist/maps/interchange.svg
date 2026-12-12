@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xml:space="preserve" id="svg235" viewBox="0 0 1127.6852 947.02582"><style>#First_Floor,#Second_Floor{display:none!important}</style>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xml:space="preserve" id="svg235" viewBox="0 0 1127.6852 947.02582"><style>#First_Floor,#Second_Floor{display:none!important}#First_Floor:target,#Second_Floor:target{display:inline!important}</style>
   <style id="style_common">
     .trees { fill:#144043 }
     .cement { fill:#c6c2c2 }

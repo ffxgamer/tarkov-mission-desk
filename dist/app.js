@@ -41,7 +41,7 @@ const callouts={
 };
 function landmark([x,y,label],index) {
   const alias=useCallouts && callouts[selected]?.[label];
-  return '<span class="landmark'+(alias?' callout':'')+'" data-place="'+index+'" style="left:'+x+'%;top:'+y+'%" title="'+esc(label)+'">'+esc(alias||label)+'</span>';
+  return '<span class="landmark'+(alias?.includes?.('烂尾楼')?' vital':'')+(alias?' callout':'')+'" data-place="'+index+'" style="left:'+x+'%;top:'+y+'%" title="'+esc(label)+'">'+esc(alias||label)+'</span>';
 }
 function placePicker(labels) {
   const options=labels.map(([, ,label],index)=>{
@@ -57,13 +57,13 @@ const canLinkLogs=typeof window.showDirectoryPicker==='function';
 const initialMap = new URLSearchParams(location.hash.slice(1)).get('map');
 let selected = Object.hasOwn(maps,initialMap) ? initialMap : 'customs';
 let filter = tasks.some(task=>status(task)==='accepted') ? 'open' : 'all';
-if(!initialMap && filter==='all') selected='all';
-let mapView = selected === initialMap;
+let mapView = true;
 const camera = { zoom:1, x:0, y:0 };
 let mapResizeObserver;
 let selectedPin = null;
 let showExits = true;
 let labFloor = 'first';
+const overlayLevels={};
 const merchantNames={Prapor:'俄商',Therapist:'医生',Fence:'黑商',Skier:'滑雪者',Peacekeeper:'美商',Mechanic:'机械师',Ragman:'服装商',Jaeger:'猎人',Lightkeeper:'灯塔守护者',Ref:'裁判'};
 const merchantName=task=>merchantNames[task.trader]||'其他商人';
 const el = id => document.getElementById(id);
@@ -101,6 +101,13 @@ function requirements(task, map = selected) {
       else totals[req.item] = (totals[req.item] || 0) + Math.max(0, req.count - done);
     }
   }
+  for(const {item,map:place} of task.keys||[]) {
+    if(map!=='all' && map!==place) continue;
+    if(task.goals.some(g=>g.requires.some(r=>r.item===item))) continue;
+    const local=task.goals.filter(g=>g.maps.includes(place) && !g.optional);
+    if(local.length && local.every(g=>recordedCount(task,g)>=g.count)) continue;
+    totals[item]=1;
+  }
   return Object.entries(totals).map(([key, count]) => ({key,count,have:state.stock[key]}));
 }
 function availability(task, map = selected) {
@@ -134,7 +141,7 @@ function render() {
   el('stock-count').textContent=Object.values(state.stock).filter(Boolean).length+' 项';
   const query=el('search').value.trim();
   const matches= pool.filter(t => (filter==='all' || (filter==='open' ? status(t)==='accepted' : availability(t)===filter)) &&
-    textMatch([t.name,t.en,t.trader,merchantName(t),...t.maps.filter(map=>Object.hasOwn(maps,map)).map(mapName)].join(' '),query));
+    textMatch([t.name,t.en,t.trader,merchantName(t),...(t.keys||[]).map(k=>stockName(k.item)),...t.maps.filter(map=>Object.hasOwn(maps,map)).map(mapName)].join(' '),query));
   matches.sort((a,b) => (state.events[b.id]?.time || '').localeCompare(state.events[a.id]?.time || '') || a.name.localeCompare(b.name,'zh'));
   el('scope').textContent=matches.length+' 项 · 日志提供接取和交付线索，目标进度可在任务中手动修正。';
   visibleTasks=matches;
@@ -276,7 +283,7 @@ function switchTasks(next) {
   filter=next;
   selectedPin=null;
   el('search').value='';
-  if(!mapView) selected='all';
+  if(next==='all' || !mapView){selected='all';mapView=false;syncMapAddress();}
   render();
   el('tasks').parentElement.scrollTop=0;
 }
@@ -294,6 +301,7 @@ function renderMap(matches) {
   panel.hidden=!mapView;
   detail.hidden=true;
   selectedTaskIds=[];
+  el('map-view').textContent=mapView?'列表版':'地图版';
   el('map-view').setAttribute('aria-pressed',String(mapView));
   mapResizeObserver?.disconnect();
   if(!mapView) return;
@@ -304,6 +312,10 @@ function renderMap(matches) {
   }
   const floor=asset.floors?.[labFloor];
   const artwork=floor || asset;
+  const overlay=overlayLevels[selected]||'';
+  const levels=Object.entries(asset.layers||{});
+  const layerPicker=levels.length?'<select id="overlay-floor" aria-label="底图楼层"><option value="">'+(selected==='interchange'?'停车层':'地面层')+'</option>'+
+    levels.map(([id,name])=>'<option value="'+id+'" '+(overlay===id?'selected':'')+'>'+name+'</option>').join('')+'</select>':'';
   const floorPicker=floor ? '<label class="floor-picker"><span>楼层</span><select id="map-floor" aria-label="实验室楼层">'+
     Object.entries(asset.floors).map(([key,value])=>'<option value="'+key+'"'+(key===labFloor?' selected':'')+'>'+esc(value.name)+'</option>').join('')+
     '</select></label>' : '';
@@ -323,7 +335,7 @@ function renderMap(matches) {
   const markers=groups.map(group=>{
     const done=group.points.every(p=>recordedCount(byId.get(p.taskId),p.goal)>=p.goal.count);
     const title=[...new Set(group.points.map(p=>byId.get(p.taskId).name))].join('、');
-    return '<button type="button" class="map-pin'+(done?' pin-done':'')+'" style="left:'+group.x+'%;top:'+group.y+'%" data-pin="'+group.key+'" aria-pressed="'+(selectedPin===group.key)+'" title="'+esc(title)+'">'+esc(title)+'</button>';
+    return '<button type="button" class="map-pin'+(done?' pin-done':'')+'" style="left:'+group.x+'%;top:'+group.y+'%" data-pin="'+group.key+'" aria-pressed="'+(selectedPin===group.key)+'" title="'+esc(title)+'" >'+esc(title.length>18?title.slice(0,17)+'…':title)+'</button>';
   }).join('');
   const active=groups.find(group=>group.key===selectedPin);
   const exits=showExits ? (window.TARKOV_MAPS.exits?.[selected]||[]).filter(entry=>!floor || entry[5]===labFloor) : [];
@@ -340,16 +352,17 @@ function renderMap(matches) {
     detail.hidden=false;
     detail.innerHTML='<div class="pane-heading"><strong>'+esc(mapName(selected))+'任务</strong><small>'+matches.length+' 项</small></div>';
   }
-  panel.innerHTML='<section class="map-box" aria-label="'+esc(mapName(selected))+'的任务地图"><header class="map-heading"><div><strong>'+esc(mapName(selected))+'任务地图</strong><p class="sub">'+placed.size+' / '+matches.length+' 项有'+(floor?'本层':'')+'坐标 · 滚轮缩放，按住拖动</p></div><div class="map-zoom">'+placePicker(artwork.labels)+floorPicker+(callouts[selected]?'<label class="exit-toggle"><input type="checkbox" id="callouts" '+(useCallouts?'checked':'')+'> 俗称</label>':'')+'<label class="exit-toggle"><input type="checkbox" id="show-exits" '+(showExits?'checked':'')+'> PMC 撤离点</label><button data-zoom="-0.5" aria-label="缩小地图">−</button><button data-reset-map aria-label="适合窗口">适合窗口</button><button data-zoom="0.5" aria-label="放大地图">＋</button></div></header>'+
-    '<div class="map-viewport" tabindex="0" aria-label="缩放移动地图"><div class="mission-map" style="--ratio:'+asset.ratio+'"><img class="basemap" draggable="false" alt="'+esc(mapName(selected))+'平面图" src="'+esc(artwork.src)+'">'+
+  panel.innerHTML='<section class="map-box" aria-label="'+esc(mapName(selected))+'的任务地图"><header class="map-heading"><div><strong>'+esc(mapName(selected))+'任务地图</strong><p class="sub">'+placed.size+' / '+matches.length+' 项有'+(floor?'本层':'')+'坐标 · 滚轮缩放，按住拖动</p></div><div class="map-zoom">'+(selected==='customs'?'<button data-jump="旧工地">老烂尾楼</button><button data-jump="堡垒">新烂尾楼</button>':'')+placePicker(artwork.labels)+layerPicker+floorPicker+(callouts[selected]?'<label class="exit-toggle"><input type="checkbox" id="callouts" '+(useCallouts?'checked':'')+'> 俗称</label>':'')+'<label class="exit-toggle"><input type="checkbox" id="show-exits" '+(showExits?'checked':'')+'> PMC 撤离点</label><button data-zoom="-0.5" aria-label="缩小地图">−</button><button data-reset-map aria-label="适合窗口">适合窗口</button><button data-zoom="0.5" aria-label="放大地图">＋</button></div></header>'+
+    '<div class="map-viewport" tabindex="0" aria-label="缩放移动地图"><div class="mission-map" style="--ratio:'+asset.ratio+'"><img class="basemap'+(floor?' lab-art':'')+'" draggable="false" alt="'+esc(mapName(selected))+'平面图" src="'+esc(artwork.src+'?v=12'+(overlay?'#'+overlay:''))+'">'+
     artwork.labels.map(landmark).join('')+markers+exitMarkers+'</div></div>'+
-    '<p class="sub map-credit">无精确坐标的任务仍可在任务区查看。底图 <a href="https://github.com/the-hideout/tarkov-dev-svg-maps" target="_blank" rel="noopener">'+esc(asset.author)+' 绘制</a>（<a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" target="_blank" rel="noopener">署名—非商业性使用—相同方式共享 4.0</a>）</p></section>';
+    '<p class="sub map-credit">'+(levels.length?'楼层切换仅叠加建筑平面，标记含各层。':'')+'底图 <a href="https://github.com/the-hideout/tarkov-dev-svg-maps" target="_blank" rel="noopener">'+esc(asset.author)+' 绘制</a>（<a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" target="_blank" rel="noopener">署名—非商业性使用—相同方式共享 4.0</a>）</p></section>';
   setupMapCamera(asset.ratio);
 }
 function setupMapCamera(ratio) {
   const viewport=el('map-panel').querySelector('.map-viewport');
   const canvas=viewport.querySelector('.mission-map');
   const places=[...canvas.querySelectorAll('.landmark')];
+  const pins=[...canvas.querySelectorAll('.map-pin')];
   const picker=el('find-place');
   function paint() {
     const width=Math.min(viewport.clientWidth, viewport.clientHeight*ratio);
@@ -363,10 +376,24 @@ function setupMapCamera(ratio) {
     canvas.style.transform='translate(-50%,-50%) translate('+camera.x+'px,'+camera.y+'px) scale('+camera.zoom+')';
     canvas.style.setProperty('--marker-scale',1/camera.zoom);
     const used=[];
+    const occupied=(x,y,w,h)=>used.some(box=>Math.abs(box.x-x)<w+box.w && Math.abs(box.y-y)<h+box.h);
+    for(const place of places.filter(p=>p.classList.contains('vital')||p.classList.contains('located'))) {
+      used.push({x:place.offsetLeft*camera.zoom,y:place.offsetTop*camera.zoom,w:place.offsetWidth/2+2,h:place.offsetHeight/2+2});
+    }
+    for(const pin of pins) {
+      const x=pin.offsetLeft*camera.zoom,y=pin.offsetTop*camera.zoom;
+      const w=pin.offsetWidth/2+2,h=pin.offsetHeight/2+1;
+      const shift=[0,-28,28,-56,56].find(d=>!occupied(x,y+d,w,h))??0;
+      pin.style.setProperty('--dy',shift+'px');
+      pin.style.setProperty('--line-height',Math.abs(shift)+'px');
+      pin.classList.toggle('above',shift<0);
+      used.push({x,y:y+shift,w,h});
+    }
     for(const place of places) {
+      if(place.matches('.vital,.located')) {place.style.visibility='visible';continue;}
       const x=place.offsetLeft*camera.zoom, y=place.offsetTop*camera.zoom;
       const w=place.offsetWidth/2+3, h=place.offsetHeight/2+2;
-      const overlaps=used.some(box=>Math.abs(box.x-x)<w+box.w && Math.abs(box.y-y)<h+box.h);
+      const overlaps=occupied(x,y,w,h);
       place.style.visibility=overlaps?'hidden':'visible';
       if(!overlaps) used.push({x,y,w,h});
     }
@@ -421,6 +448,10 @@ function setupMapCamera(ratio) {
     } else resetCamera();
     paint();
   };
+  for(const button of box.querySelectorAll('[data-jump]')) button.onclick=()=>{
+    const target=places.find(place=>place.title===button.dataset.jump);
+    if(target){picker.value=target.dataset.place;picker.onchange();}
+  };
   box.querySelector('[data-reset-map]').onclick=()=>{picker.value='';prioritize();resetCamera();paint();};
   for(const button of box.querySelectorAll('[data-zoom]')) button.onclick=()=>zoom(camera.zoom+Number(button.dataset.zoom));
   mapResizeObserver=new ResizeObserver(paint);
@@ -428,10 +459,7 @@ function setupMapCamera(ratio) {
   paint();
 }
 function links(task) {
-  const map = Object.hasOwn(maps,selected) && task.maps.includes(selected) ? selected : task.maps.find(name=>Object.hasOwn(maps,name));
-  const mapLink = map ? '<a href="https://tarkovtaskmap.github.io/zh/tasks/map/'+encodeURIComponent(map)+'/" target="_blank" rel="noopener">地图攻略</a>' : '';
-  return '<a href="https://www.eftarkov.com/task/'+task.id+'" target="_blank" rel="noopener">中文攻略</a>'+
-    mapLink+(task.wiki?'<a href="'+esc(task.wiki)+'" target="_blank" rel="noopener">参考百科</a>':'');
+  return '<button class="guide-link" data-guide="'+task.id+'">中文攻略</button>';
 }
 function open(title, body) {
   el('modal-body').innerHTML='<div class="dialog-title"><h2>'+esc(title)+'</h2><button type="button" data-close aria-label="关闭">×</button></div>'+body;
@@ -619,7 +647,7 @@ el('maps').onclick=event=>{
   const button=event.target.closest('[data-map]');
   if(!button) return;
   selected=button.dataset.map;
-  if(!Object.hasOwn(maps,selected)) mapView=false;
+  mapView=Object.hasOwn(maps,selected);
   selectedPin=null;resetCamera();syncMapAddress();render();
 };
 document.querySelector('.stats').onclick=event=>{const button=event.target.closest('[data-filter]');if(button){filter=button.dataset.filter;el('filter').value=filter;render();}};
@@ -668,6 +696,11 @@ el('map-detail').onclick=event=>{
 el('map-panel').onchange=event=>{
   if(event.target.id==='callouts') {
     useCallouts=event.target.checked;
+    renderMap(visibleTasks);
+    return;
+  }
+  if(event.target.id==='overlay-floor') {
+    overlayLevels[selected]=event.target.value;
     renderMap(visibleTasks);
     return;
   }

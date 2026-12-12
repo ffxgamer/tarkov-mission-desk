@@ -97,7 +97,7 @@ HIDDEN_MAPS = {"night-factory", "the-labyrinth", "terminal", "icebreaker", "grou
 
 
 def get_feed(name):
-    if len(sys.argv) == 4:
+    if len(sys.argv) in (4,5):
         return json.loads(Path(sys.argv[{"tasks": 1, "maps": 2, "tasks_zh": 3}[name]]).read_bytes())["data"]
     with urlopen(f"https://json.tarkov.dev/pve/{name}", timeout=35) as response:
         return json.load(response)["data"]
@@ -108,6 +108,10 @@ def main():
     map_by_id = {mid: data.get("normalizedName", "").replace("ground-zero-21", "ground-zero")
                  for mid, data in public_maps.items()}
     chinese = get_feed("tasks_zh")
+    item_names = json.loads(Path(sys.argv[4]).read_bytes())["data"] if len(sys.argv)==5 else get_feed("items_zh")
+    aliases = {"5937ee6486f77408994ba448":"machinery","59387a4986f77401cc236e62":"dorm114",
+               "5a13f46386f7741dd7384b04":"west306","5eff09cd30a7dc22fd1ddfed":"blue-tape",
+               "6761a6f90575f25e020816a4":"director","5449016a4bdc2d6f028b456f":"rub"}
     output = []
     for task in get_feed("tasks")["tasks"].values():
         wiki = task.get("wikiLink") or ""
@@ -128,6 +132,11 @@ def main():
             overall_maps.update(goal_maps)
             label, item, reusable = (curated[index] if index < len(curated)
                                      else (chinese.get(source.get("description")) or TYPE_NAMES.get(goal_type, "查看攻略中的任务条件"), source.get("markerItem"), False))
+            if not item and goal_type=="giveItem" and len(source.get("items",[]))==1:
+                raw=source["items"][0]
+                if raw+" Name" in item_names:
+                    item=aliases.get(raw,raw)
+                    GEAR.setdefault(item,item_names[raw+" Name"])
             if item and item not in GEAR:
                 GEAR[item] = f"任务标记道具 {item[-6:]}"
             known = (index < len(curated) or (bool(item) and goal_type == "mark"))
@@ -139,7 +148,17 @@ def main():
         quest_id = task["id"]
         if not re.fullmatch(r"[a-f0-9]{24}", quest_id):
             continue
-        output.append({"id": quest_id, "name": display, "en": name, "trader": TRADERS.get(task.get("trader"), ""),
+        keys=[]
+        for group in task.get("neededKeys") or []:
+            place=map_by_id.get(group.get("map"))
+            for raw in group["keys"]:
+                key=aliases.get(raw,raw)
+                GEAR.setdefault(key,item_names.get(raw+" Name","钥匙 "+raw[-6:]))
+                if {"map":place,"item":key} not in keys:
+                    keys.append({"map":place,"item":key})
+        output.append({"id": quest_id, "keys":keys,"xp":task.get("experience") or 0,
+                       "level":task.get("minPlayerLevel") or 0,"kappa":bool(task.get("kappaRequired")),
+                       "previous":[r["task"] for r in task.get("taskRequirements") or [] if "complete" in r.get("status",[])], "name": display, "en": name, "trader": TRADERS.get(task.get("trader"), ""),
                        "maps": sorted(overall_maps), "goals": goals, "wiki": wiki, "guide": guide})
     data = {"tasks": output, "maps": {name: label for name,label in MAP_NAMES.items() if name not in HIDDEN_MAPS}, "items": GEAR}
     (ROOT / "dist" / "catalog.js").write_text("window.TARKOV = " + json.dumps(data, ensure_ascii=False, separators=(",", ":")) + ";\n", encoding="utf-8")

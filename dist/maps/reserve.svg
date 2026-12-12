@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" id="svg1" version="1.1" viewBox="0 0 827.28742 761.16437"><style>#Bunkers{display:none!important}</style>
+<svg xmlns="http://www.w3.org/2000/svg" id="svg1" version="1.1" viewBox="0 0 827.28742 761.16437"><style>#Bunkers{display:none!important}#Bunkers:target{display:inline!important}</style>
   <style id="style_common">
     .trees { fill:#144043 }
     .cement { fill:#c6c2c2 }

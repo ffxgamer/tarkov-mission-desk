@@ -221,6 +221,7 @@ def main():
                   and layer.get("data-keep-with-group") != base_layer]
         if hidden:
             css = ",".join("#"+layer for layer in hidden)+"{display:none!important}"
+            css += ",".join("#"+layer+":target" for layer in hidden)+"{display:inline!important}"
             svg = re.sub(r"(<svg[^>]*>)", lambda m: m[1] + "<style>" + css + "</style>", svg, count=1)
         (output / (name+".svg")).write_text(svg, encoding="utf-8")
         project = game_projection(base)
@@ -236,6 +237,10 @@ def main():
             x,z = label["position"]
             labels.append([*project(x,z),title_zh])
         assets[name] = {"src":"maps/"+name+".svg","ratio":width/height,"author":base.get("author","Shebuka"),"labels":labels}
+        levels={"Underground_Level":"地下层","Basement":"地下层","Bunkers":"地堡",
+                "First_Floor":"商场一楼","Second_Floor":"二楼","Third_Floor":"三楼",
+                "Fourth_Floor":"四楼","Fifth_Floor":"五楼"}
+        assets[name]["layers"]={key:levels[key] for key in hidden if key in levels}
     def add(quest, goal, mid, position):
         name = map_names.get(mid)
         if name not in projections or not position or "x" not in position or "z" not in position:
